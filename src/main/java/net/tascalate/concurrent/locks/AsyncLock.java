@@ -16,6 +16,7 @@
 package net.tascalate.concurrent.locks;
 
 import java.util.concurrent.CompletionStage;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import net.tascalate.concurrent.Promise;
@@ -135,5 +136,22 @@ public interface AsyncLock<T extends AsyncLock.Token> {
      */
     default <V> Promise<V> guard(Supplier<? extends CompletionStage<V>> action) {
         return Promises.tryCompose(this.acquire(), $ -> action.get());
+    }
+    
+    /**
+     * Applies the given asynchronous action while holding this lock, releasing the lock
+     * automatically when the action's stage completes &mdash; successfully,
+     * exceptionally, or via cancellation.
+     * <p>
+     * Equivalent to {@code Promises.tryCompose(acquire(), token -> action.apply(token))}.
+     * </p>
+     *
+     * @param <V>    the result type of the action
+     * @param action a supplier of the asynchronous action to run under the lock
+     * @return a promise that completes with the action's result after the lock has
+     *         been released
+     */
+    default <V> Promise<V> guard(Function<? super T, ? extends CompletionStage<V>> action) {
+        return Promises.tryCompose(this.acquire(), token -> action.apply(token));
     }
 }

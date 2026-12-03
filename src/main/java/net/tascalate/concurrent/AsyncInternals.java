@@ -16,17 +16,13 @@
 package net.tascalate.concurrent;
 
 import java.time.Duration;
-import java.time.temporal.ChronoUnit;
 import java.util.NoSuchElementException;
-import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BiFunction;
@@ -34,6 +30,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 import net.tascalate.concurrent.core.CancelMethodsCache;
+import net.tascalate.concurrent.core.SchedulerUtils;
 
 class AsyncInternals {
     
@@ -134,7 +131,7 @@ class AsyncInternals {
     static Promise<Duration> delay(Duration duration) {
         TimeMeasurement tm = new TimeMeasurement(duration);
         CompletableFutureWrapper<Duration> result = new CompletableFutureWrapper<>();
-        Future<?> timeout = scheduler.schedule( 
+        Future<?> timeout = SchedulerUtils.TIMEOUT_SCHEDULER.schedule( 
             () -> result.success(duration), tm.amount, tm.unit 
         );
         return result.onCancel(() -> timeout.cancel(true));
@@ -154,38 +151,12 @@ class AsyncInternals {
     static <T> Promise<T> failAfter(Duration duration) {
         TimeMeasurement tm = new TimeMeasurement(duration);
         CompletableFutureWrapper<T> result = new CompletableFutureWrapper<>();
-        Future<?> timeout = scheduler.schedule(
+        Future<?> timeout = SchedulerUtils.TIMEOUT_SCHEDULER.schedule(
             () -> result.failure(new TimeoutException("Timeout after " + duration)), 
             tm.amount, tm.unit
         );
         return result.onCancel(() -> timeout.cancel(true));
     }
-    
-    static Duration toDuration(long delay, TimeUnit timeUnit) {
-        return Duration.of(delay, toChronoUnit(timeUnit));
-    }
-    
-    private static ChronoUnit toChronoUnit(TimeUnit unit) { 
-        Objects.requireNonNull(unit, "unit"); 
-        switch (unit) { 
-            case NANOSECONDS: 
-                return ChronoUnit.NANOS; 
-            case MICROSECONDS: 
-                return ChronoUnit.MICROS; 
-            case MILLISECONDS: 
-                return ChronoUnit.MILLIS; 
-            case SECONDS: 
-                return ChronoUnit.SECONDS; 
-            case MINUTES: 
-                return ChronoUnit.MINUTES; 
-            case HOURS: 
-                return ChronoUnit.HOURS; 
-            case DAYS: 
-                return ChronoUnit.DAYS; 
-            default: 
-                throw new IllegalArgumentException("Unknown TimeUnit constant"); 
-        } 
-    }     
     
     static Throwable unwrapCompletionException(Throwable ex) {
         Throwable nested = ex;
@@ -284,9 +255,4 @@ class AsyncInternals {
     private static final Duration MAX_BY_NANOS  = Duration.ofNanos(Long.MAX_VALUE);
     private static final Duration MAX_BY_MILLIS = Duration.ofMillis(Long.MAX_VALUE);
 
-    private static final ScheduledExecutorService scheduler = 
-        Executors.newScheduledThreadPool(1, new ThreadFactoryBuilder()
-                                                .withDaemonFlag(true)
-                                                .withNameFormat("tascalate-concurrent-timer-workers-%1$d")
-                                            .build());
 }

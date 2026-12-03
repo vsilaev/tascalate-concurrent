@@ -23,6 +23,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
+import net.tascalate.concurrent.core.SchedulerUtils;
 import net.tascalate.concurrent.decorators.ExecutorBoundPromise;
 
 /**
@@ -283,7 +284,7 @@ public class CompletableTask<T> extends AbstractCompletableTask<T> {
      * @return a promise of the elapsed {@link Duration}
      */
     public static Promise<Duration> delay(long timeout, TimeUnit unit, Executor executor) {
-        return delay(AsyncInternals.toDuration(timeout, unit), executor);
+        return delay(SchedulerUtils.toDuration(timeout, unit), executor);
     }
 
     /**

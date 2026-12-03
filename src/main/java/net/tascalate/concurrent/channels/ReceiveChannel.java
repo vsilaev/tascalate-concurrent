@@ -19,12 +19,14 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 import net.tascalate.concurrent.Promise;
 import net.tascalate.concurrent.Promises;
 import net.tascalate.concurrent.Try;
+import net.tascalate.concurrent.core.SchedulerUtils;
 
 /**
  * Read-only view of a channel.
@@ -72,6 +74,10 @@ public interface ReceiveChannel<T> extends ChannelBase {
      */
     default Promise<T> receive(long millis) {
         return receive(Duration.ofMillis(millis));
+    }
+    
+    default Promise<T> receive(long timeout, TimeUnit unit) {
+        return receive(SchedulerUtils.toDuration(timeout, unit));
     }
 
     /**

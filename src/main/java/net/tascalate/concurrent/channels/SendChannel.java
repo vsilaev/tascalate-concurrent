@@ -18,10 +18,12 @@ package net.tascalate.concurrent.channels;
 import java.time.Duration;
 import java.util.Iterator;
 import java.util.Objects;
+import java.util.concurrent.TimeUnit;
 
 import net.tascalate.concurrent.Promise;
 import net.tascalate.concurrent.Promises;
 import net.tascalate.concurrent.Try;
+import net.tascalate.concurrent.core.SchedulerUtils;
 
 /**
  * Write-only view of a channel.
@@ -78,6 +80,10 @@ public interface SendChannel<T> extends ChannelBase {
         return send(value, Duration.ofMillis(millis));
     }
 
+    default Promise<T> send(T value, long timeout, TimeUnit unit) {
+        return send(value, SchedulerUtils.toDuration(timeout, unit));
+    }
+    
     /**
      * Sends a value with a timeout expressed as a {@link Duration}.
      * <p>

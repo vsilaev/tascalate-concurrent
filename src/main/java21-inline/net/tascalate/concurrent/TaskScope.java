@@ -31,7 +31,10 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 import java.util.stream.StreamSupport;
@@ -42,11 +45,12 @@ import net.tascalate.concurrent.var.ContextRelay;
  * A structured-concurrency scope that manages a set of forked asynchronous tasks,
  * adapted to work seamlessly with the Tascalate Concurrent {@link Promise} API.
  *
- * <h2>Comparison with JDK {@code StructuredTaskScope} (JEP 525)</h2>
+ * <h2>Comparison with the JDK {@code StructuredTaskScope}</h2>
  * <p>
- * The JDK's {@code StructuredTaskScope} (introduced as an incubator in JEP 428,
- * previewed in JEP 453, and formalized in JEP 525) relies on rigid, imperative
- * "joiner" strategies such as {@code ShutdownOnSuccess} and {@code ShutdownOnFailure}.
+ * The JDK's {@code StructuredTaskScope} (incubated in JEP 428, previewed from
+ * JEP 453 onwards) expresses completion policies as {@code Joiner} objects:
+ * {@code allSuccessfulOrThrow()}, {@code anySuccessfulOrThrow()},
+ * {@code allUntil(...)}, or a hand-written {@code Joiner} implementation.
  * While useful for simple scenarios, these joiners become cumbersome when complex
  * aggregation logic is required (e.g., "wait for the first 3 successes, ignore
  * failures, and cancel the rest").
@@ -125,6 +129,35 @@ import net.tascalate.concurrent.var.ContextRelay;
  *       (the default), where a sleeping thread costs almost no resources.</li>
  * </ul>
  *
+ * <h2>Termination Support</h2>
+ * <p>
+ * Both {@link #reset()} and {@link #close()} cancel the remaining forked tasks and
+ * then wait for the already running ones to leave the user code, so that no forked
+ * execution outlives the scope. Tasks cancelled <b>before</b> they started are
+ * released immediately by their completion hook and are never waited for.
+ * </p>
+ * <p>
+ * The wait is unbounded by default, matching the semantics of the JDK's
+ * {@code StructuredTaskScope}. When forked code may block in non-interruptible
+ * operations, use the bounded overloads {@link #reset(Duration)} and
+ * {@link #close(Duration)} instead:
+ * </p>
+ * <pre>{@code
+ * scope.reset(Duration.ofSeconds(5)); // Reuse the scope, wait at most 5 seconds
+ * if (!scope.isIdle()) {
+ *     // Some tasks are still unwinding -- their results may arrive later
+ * }
+ * }</pre>
+ * <p>
+ * The wait ignores interrupts of the owner thread and restores its interrupted
+ * status on return. Neither overload throws when the wait expires; use
+ * {@link #isIdle()} to detect stragglers.
+ * </p>
+ * <p>
+ * Note that {@code try}-with-resources always invokes the no-argument
+ * {@link #close()}; call {@link #close(Duration)} explicitly to bound the wait.
+ * </p>
+ *
  * @author vsilaev
  * @see Promise
  * @see Promise.State
@@ -172,6 +205,15 @@ public class TaskScope implements AutoCloseable {
     /** The thread that created this scope. All mutating operations are confined to it. */
     private final Thread owner = Thread.currentThread();
 
+    /** Guards {@link #live} and owns {@link #idle}. */
+    private final ReentrantLock lock = new ReentrantLock();
+    
+    /** Signalled when the last live execution finishes. */
+    private final Condition idle = lock.newCondition();
+    
+    /** Number of submitted but unfinished executions. Guarded by {@link #lock}. */
+    private int live; // guarded by lock
+    
     // =========================================================================
     // Construction
     // =========================================================================
@@ -606,11 +648,22 @@ public class TaskScope implements AutoCloseable {
         checkOwner();
         checkTimeout(); // Fast-path: throw immediately if already timed out
 
-        Runnable contextualized = (null == contextualizer) ? code : contextualizer.contextual(code);
+        TrackedRunnable contextualized = new TrackedRunnable(
+            (null == contextualizer) ? code : contextualizer.contextual(code)
+        );
         
         // Execute and enlist
-        Promise<?> result = completionService.submit(contextualized, null);
-        allFutures.add(result);
+        Promise<?> result = null;
+        try {
+            result = completionService.submit(contextualized, null);
+        } finally {
+            if (result == null) {
+                contextualized.release();
+            } else {
+                result.whenComplete((r,e) -> contextualized.releaseIfNeverStarted());
+                allFutures.add(result);
+            }
+        }
 
         // Double-check: if timeout fired exactly between our early check and enlistment,
         // the timer thread's iteration might have missed this task. We cancel it here.
@@ -644,11 +697,22 @@ public class TaskScope implements AutoCloseable {
         checkOwner();
         checkTimeout(); // Fast-path: throw immediately if already timed out
 
-        Callable<T> contextualized = (null == contextualizer) ? code : contextualizer.contextual(code);
+        TrackedCallable<T> contextualized = new TrackedCallable<>(
+            (null == contextualizer) ? code : contextualizer.contextual(code)
+        );
         
         // Execute and enlist
-        Promise<?> result = completionService.submit((Callable<Object>) contextualized);
-        allFutures.add(result);
+        Promise<?> result = null;
+        try {
+            result = completionService.submit((Callable<Object>) contextualized);
+        } finally {
+            if (null == result) {
+                contextualized.release();
+            } else {
+                result.whenComplete((r,e) -> contextualized.releaseIfNeverStarted());
+                allFutures.add(result);
+            }
+        }
 
         // Double-check: catch the race window where timer fired but missed this task
         if (timedOut) {
@@ -724,12 +788,15 @@ public class TaskScope implements AutoCloseable {
             public Promise<Object> next() {
                 try {
                     checkOwner();
-                    if (allFutures.isEmpty()) {
-                        throw new ConcurrentModificationException();
-                    }
-                    Promise<Object> result = completionService.take();
-                    allFutures.remove(result);
-                    return (Promise<Object>) result;
+                    Promise<Object> result;
+                    do {
+                        if (allFutures.isEmpty()) {
+                            throw new ConcurrentModificationException();
+                        }
+                        result = completionService.take(); 
+                    } while (!allFutures.remove(result));
+                    
+                    return result;
                 } catch (InterruptedException ex) {
                     Thread.currentThread().interrupt();
                     throw new CompletionException(ex);
@@ -753,8 +820,9 @@ public class TaskScope implements AutoCloseable {
     // =========================================================================
 
     /**
-     * Cancels all forked tasks, clears the internal tracking set, and drains the
-     * completion queue, resetting the scope to its initial state.
+     * Cancels all forked tasks, waits <b>indefinitely</b> for the running ones to
+     * finish, clears the internal tracking set, and drains the completion queue,
+     * resetting the scope to its initial state.
      * <p>
      * This allows the scope to be reused for multiple independent batches of work
      * within the same thread:
@@ -772,15 +840,72 @@ public class TaskScope implements AutoCloseable {
      *     scope.completions().map(Promise::join).toList();
      * }
      * }</pre>
+     * <p>
+     * This is equivalent to {@link #reset(Duration) reset(null)}. Use
+     * {@link #reset(Duration)} to bound the wait when forked code may block in
+     * non-interruptible operations.
+     * </p>
      *
      * @throws IllegalStateException if called from a thread other than the scope owner
+     * @see #reset(Duration)
      */
     public void reset() {
+        reset(null);
+    }
+
+    /**
+     * Cancels all forked tasks, waits for the running ones to finish for at most
+     * {@code awaitTermination}, clears the internal tracking set, and drains the
+     * completion queue, resetting the scope to its initial state.
+     * <p>
+     * Tasks cancelled <b>before</b> they started are released immediately by their
+     * completion hook and are never waited for. Tasks that are already running are
+     * interrupted via {@link Promise#cancel(boolean)} and are given
+     * {@code awaitTermination} to leave the user code. The wait ignores interrupts
+     * of the owner thread and restores its interrupted status on return.
+     * </p>
+     * <p>
+     * Semantics of the argument:
+     * </p>
+     * <ul>
+     *   <li>{@code null} — wait indefinitely, identical to {@link #reset()}.</li>
+     *   <li>{@link Duration#ZERO} — do not wait at all.</li>
+     *   <li>a positive duration — wait up to that duration.</li>
+     * </ul>
+     * <p>
+     * This method <b>never throws</b> when the wait expires: stragglers remain
+     * cancelled but may still be running, and such a task may enqueue its result
+     * after the completion queue has been drained. Use {@link #isIdle()} to detect
+     * this case:
+     * </p>
+     * <pre>{@code
+     * scope.reset(Duration.ofSeconds(5));
+     * if (!scope.isIdle()) {
+     *     // Some tasks are still unwinding -- do not reuse the scope blindly
+     * }
+     * }</pre>
+     * <p>
+     * Like {@link #reset()}, this method does not restart or clear an already
+     * configured scope-level timeout.
+     * </p>
+     *
+     * @param awaitTermination the maximum time to wait for running tasks, or null to wait indefinitely
+     * @throws IllegalStateException    if called from a thread other than the scope owner
+     * @throws IllegalArgumentException if {@code awaitTermination} is negative
+     * @see #reset()
+     * @see #isIdle()
+     */
+    public void reset(Duration awaitTermination) {
+        if (null != awaitTermination && awaitTermination.isNegative()) {
+            throw new IllegalArgumentException("awaitTermination may not be negative");
+        }
         checkOwner();
         // Cancel all forks first
         allFutures.forEach(f -> f.cancel(true));
         // Remove enlisted futures
         allFutures.clear();
+        // Await all threads finished
+        awaitIdle(awaitTermination); 
         // Drain the completion queue
         while (completionService.poll() != null) {
             // discard
@@ -789,8 +914,9 @@ public class TaskScope implements AutoCloseable {
 
     /**
      * Closes this scope: cancels all remaining forked tasks via {@link #reset()},
-     * cancels the scope-level timeout if it has not fired yet, and shuts down the
-     * executor <b>only if this scope owns it</b>.
+     * waits <b>indefinitely</b> for the running ones to finish, cancels the
+     * scope-level timeout if it has not fired yet, and shuts down the executor
+     * <b>only if this scope owns it</b>.
      * <p>
      * Ownership is determined at construction time:
      * </p>
@@ -803,14 +929,63 @@ public class TaskScope implements AutoCloseable {
      *   <li>Child scopes created via {@link #toBuilder()} never own the inherited
      *       executor, so closing a child never affects the parent's executor.</li>
      * </ul>
+     * <p>
+     * This is equivalent to {@link #close(Duration) close(null)} and is the method
+     * invoked by {@code try}-with-resources. Call {@link #close(Duration)}
+     * explicitly to bound the wait.
+     * </p>
+     *
+     * @see #close(Duration)
      */
     @Override
     public void close() {
+        close(null);
+    }
+
+    /**
+     * Closes this scope: cancels all remaining forked tasks via
+     * {@link #reset(Duration)}, waits at most {@code awaitTermination} for the
+     * running ones to finish, cancels the scope-level timeout if it has not fired
+     * yet, and shuts down the executor <b>only if this scope owns it</b>.
+     * <p>
+     * Ownership rules are identical to {@link #close()}.
+     * </p>
+     * <p>
+     * Semantics of the argument:
+     * </p>
+     * <ul>
+     *   <li>{@code null} — wait indefinitely, identical to {@link #close()}.</li>
+     *   <li>{@link Duration#ZERO} — do not wait at all.</li>
+     *   <li>a positive duration — wait up to that duration.</li>
+     * </ul>
+     * <p>
+     * This method <b>never throws</b> when the wait expires, so it is safe to call
+     * from a {@code finally} block without masking the outcome of the guarded code.
+     * An owned executor is still shut down via {@link ExecutorService#shutdownNow()},
+     * which interrupts the stragglers once more; use {@link #isIdle()} to check
+     * whether any execution was still running when the wait expired.
+     * </p>
+     * <p>
+     * Note that {@code try}-with-resources always invokes the no-argument
+     * {@link #close()}; this overload must be called explicitly.
+     * </p>
+     *
+     * @param awaitTermination the maximum time to wait for running tasks, or null to wait indefinitely
+     * @throws IllegalArgumentException if {@code awaitTermination} is negative
+     * @see #close()
+     * @see #reset(Duration)
+     * @see #isIdle()
+     */
+    public void close(Duration awaitTermination) {
+        if (null != awaitTermination && awaitTermination.isNegative()) {
+            throw new IllegalArgumentException("awaitTermination may not be negative");
+        }
+        checkOwner();
         if (timeoutPromise != null) {
             timeoutPromise.cancel(true);
         }
 
-        reset();
+        reset(awaitTermination);
 
         if (ownExecutor && null != executorService) {
             executorService.shutdownNow();
@@ -834,6 +1009,29 @@ public class TaskScope implements AutoCloseable {
      */
     public boolean isTimedOut() {
         return timedOut;
+    }
+
+    /**
+     * Returns {@code true} if no forked execution is pending or running, i.e. every
+     * task submitted to this scope has either finished executing or was released
+     * because it never started.
+     * <p>
+     * After {@link #reset(Duration)} or {@link #close(Duration)} a {@code false}
+     * result means the grace period expired with stragglers still inside the user
+     * code; their results may still arrive in the completion queue afterwards.
+     * </p>
+     *
+     * @return {@code true} if the scope has no live executions
+     * @see #reset(Duration)
+     * @see #close(Duration)
+     */
+    public boolean isIdle() {
+        lock.lock();
+        try {
+            return 0 == live;
+        } finally {
+            lock.unlock();
+        }
     }
     
     /**
@@ -887,8 +1085,10 @@ public class TaskScope implements AutoCloseable {
     public Promise<Object> take(Predicate<Promise<?>> filter) throws InterruptedException {
         checkOwner();
         while (!allFutures.isEmpty()) {
-            Promise<Object> result = (Promise<Object>) completionService.take();
-            allFutures.remove(result);
+            Promise<Object> result = completionService.take();
+            if (!allFutures.remove(result)) {
+                continue; // Stale completion from a previous batch
+            }
             if (filter.test(result)) {
                 return result;
             }
@@ -900,15 +1100,27 @@ public class TaskScope implements AutoCloseable {
      * Blocks until the next forked task completes and returns its result value
      * wrapped in an {@link Optional}.
      * <p>
-     * Returns {@code null} if all forked tasks have already been consumed
-     * (i.e., the completion queue is exhausted). Otherwise, returns an
-     * {@link Optional} containing the result (which may itself be
-     * {@code Optional.empty()} if the task's result is {@code null}).
+     * Returns {@code null} when there are no more unconsumed forked tasks -- either
+     * nothing was forked, or every completion has already been consumed. This is
+     * consistent with the library-wide idiom where {@code null} signifies
+     * "no more elements". Otherwise returns {@link Optional#empty()} when the task's
+     * result is {@code null}, or an {@link Optional} holding that result.
+     * </p>
+     * <p>
+     * Equivalent to {@code takeValue(p -> true)}: the first completed task wins
+     * regardless of its outcome. The value is obtained via {@link Promise#join()},
+     * so a failed task throws {@link CompletionException} and a cancelled one throws
+     * {@link java.util.concurrent.CancellationException}. Use
+     * {@link #takeValue(Predicate)} with {@link Promise.State#SUCCESS} to skip
+     * failed and cancelled tasks instead.
      * </p>
      *
-     * @return an {@link Optional} with the result, or {@code null} if the queue is exhausted
-     * @throws InterruptedException if the current thread is interrupted while waiting
+     * @return an {@link Optional} with the result, or {@code null} if there are no more unconsumed tasks
+     * @throws CompletionException   if the completed task failed
+     * @throws java.util.concurrent.CancellationException if the completed task was cancelled
+     * @throws InterruptedException  if the current thread is interrupted while waiting
      * @throws IllegalStateException if called from a thread other than the scope owner
+     * @see #takeValue(Predicate)
      */
     public Optional<Object> takeValue() throws InterruptedException {
         return takeValue(ANY);
@@ -917,19 +1129,44 @@ public class TaskScope implements AutoCloseable {
     /**
      * Blocks until the next forked task matching the given filter completes and
      * returns its result value wrapped in an {@link Optional}.
+     * <p>
+     * Returns {@link Optional#empty()} when the matching task's result is
+     * {@code null}, or an {@link Optional} holding that result. Returns {@code null}
+     * when all forked tasks have been consumed without a match, including the case
+     * where nothing was forked.
+     * </p>
+     * <p>
+     * Completions that do not match the filter are <b>consumed and discarded</b>:
+     * they are removed from the scope and will not be observed by subsequent calls
+     * to this method, {@link #take(Predicate)} or {@link #completions()}. Stale
+     * completions left over from a batch abandoned by {@link #reset(Duration)} are
+     * discarded as well and never matched.
+     * </p>
+     * <p>
+     * The value is obtained via {@link Promise#join()}, so a failed task throws
+     * {@link CompletionException} and a cancelled one throws
+     * {@link java.util.concurrent.CancellationException}. Pass
+     * {@link Promise.State#SUCCESS} as the filter to skip both.
+     * </p>
      *
-     * @param filter a predicate to test each completed promise
-     * @return an {@link Optional} with the result, or {@code null} if the queue is exhausted
-     * @throws InterruptedException if the current thread is interrupted while waiting
+     * @param filter a predicate to test each completed promise; must not be null
+     * @return an {@link Optional} with the result of the next matching task, or {@code null} if there are no more unconsumed tasks
+     * @throws CompletionException   if the matching task failed
+     * @throws java.util.concurrent.CancellationException if the matching task was cancelled
+     * @throws InterruptedException  if the current thread is interrupted while waiting
      * @throws IllegalStateException if called from a thread other than the scope owner
+     * @see #take(Predicate)
+     * @see Promise.State
      */
     public Optional<Object> takeValue(Predicate<Promise<?>> filter) throws InterruptedException {
         checkOwner();
         while (!allFutures.isEmpty()) {
-            Promise<Object> result = (Promise<Object>) completionService.take();
-            allFutures.remove(result);
+            Promise<Object> result = completionService.take();
+            if (!allFutures.remove(result)) {
+                continue;
+            }
             if (filter.test(result)) {
-                return Optional.ofNullable(result.resultNow());
+                return Optional.ofNullable(result.join());
             }
         }
         return null;
@@ -1005,7 +1242,141 @@ public class TaskScope implements AutoCloseable {
             throw new IllegalStateException("Scope must be accessed from the single thread");
         }
     }
+    
+    /**
+     * Waits until every forked execution has finished, for at most
+     * {@code awaitTermination}.
+     * <p>
+     * A {@code null} duration waits indefinitely; {@link Duration#ZERO} performs no
+     * waiting at all. Interrupts of the calling (owner) thread are ignored while
+     * waiting and its interrupted status is restored on return, so that structural
+     * cleanup cannot be aborted half-way. The deadline is computed once, hence
+     * neither interrupts nor spurious wakeups extend the wait.
+     * </p>
+     *
+     * @param awaitTermination the maximum time to wait, or null to wait indefinitely
+     * @return {@code true} if all executions finished, {@code false} if the wait expired
+     */
+    private boolean awaitIdle(Duration awaitTermination) {
+        if (null != awaitTermination && awaitTermination.isZero()) {
+            return isIdle();
+        }
+        boolean interrupted = false;
+        boolean terminated = true;
+        long deadline = null == awaitTermination ? 0L : System.nanoTime() + awaitTermination.toNanos();
+        lock.lock();
+        try {
+            while (live > 0) {
+                try { 
+                    if (null == awaitTermination) {
+                        idle.await();
+                    } else {
+                        long remaining = deadline - System.nanoTime();
+                        if (remaining <= 0L) {
+                            terminated = false;
+                            break;
+                        }
+                        idle.awaitNanos(remaining);
+                    }
+                } catch (InterruptedException e) { 
+                    interrupted = true; 
+                }
+            }
+        } finally { 
+            lock.unlock(); 
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+        return terminated;
+    }
 
     /** A predicate that matches any promise. Used as the default filter for take methods. */
     private static final Predicate<Promise<?>> ANY = p -> true;
+    
+    abstract class AbstractTracked {
+        private static final int PENDING = 0;
+        private static final int RUNNING = 1;
+        private static final int RELEASED = 2;
+        
+        private final AtomicInteger state = new AtomicInteger(PENDING);
+        
+        void acquire() {
+            lock.lock();
+            try { 
+                live++; 
+            } finally { 
+                lock.unlock(); 
+            }
+        }
+        
+        /** Claims the right to execute; false if the scope released this task first. */
+        boolean start() {
+            return state.compareAndSet(PENDING, RUNNING);
+        }
+        
+        /** Releases unconditionally: after execution, or when submission failed. */
+        void release() {
+            if (RELEASED != state.getAndSet(RELEASED)) {
+                decrement();
+            }
+        }
+        
+        /** Releases only a task that never started; a running one is left to finish. */
+        void releaseIfNeverStarted() {
+            if (state.compareAndSet(PENDING, RELEASED)) {
+                decrement();
+            }
+        }
+        
+        private void decrement() {
+            lock.lock();
+            try { 
+                if (--live == 0) idle.signalAll(); 
+            } finally { 
+                lock.unlock(); 
+            }
+        }
+    }
+    
+    final class TrackedRunnable extends AbstractTracked implements Runnable {
+        private final Runnable delegate;
+        
+        TrackedRunnable(Runnable delegate) { 
+            this.delegate = delegate;
+            acquire(); // Must be last: delegate has to be visible before enlistment
+        }
+        
+        @Override public void run() {
+            if (!start()) {
+                return; // Released by reset() -- user code must not start
+            }
+            try {
+                delegate.run();
+            } finally {
+                release();
+            }
+        }
+    }
+    
+    final class TrackedCallable<V> extends AbstractTracked implements Callable<V> {
+        private final Callable<V> delegate;
+        
+        TrackedCallable(Callable<V> delegate) { 
+            this.delegate = delegate;
+            acquire(); // Must be last: delegate has to be visible before enlistment
+        }
+        
+        @Override public V call() throws Exception {
+            if (!start()) {
+                return null; // Released by reset(); the promise is already cancelled
+            }
+            try {
+                return delegate.call();
+            } finally {
+                release();
+            }
+        }
+    }
+
 }

@@ -28,6 +28,7 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
+import net.tascalate.concurrent.core.SchedulerUtils;
 import net.tascalate.concurrent.decorators.ExecutorBoundDependentPromise;
 
 /**
@@ -159,7 +160,7 @@ public interface DependentPromise<T> extends Promise<T> {
     @Override
     default DependentPromise<T> delay(long timeout, TimeUnit unit, 
                                       boolean delayOnError) {
-        return delay(AsyncInternals.toDuration(timeout, unit), delayOnError);
+        return delay(SchedulerUtils.toDuration(timeout, unit), delayOnError);
     }
 
     @Override
@@ -178,7 +179,7 @@ public interface DependentPromise<T> extends Promise<T> {
      */
     default DependentPromise<T> delay(long timeout, TimeUnit unit, 
                                       boolean delayOnError, boolean enlistOrigin) {
-        return delay(AsyncInternals.toDuration(timeout, unit), delayOnError, enlistOrigin);        
+        return delay(SchedulerUtils.toDuration(timeout, unit), delayOnError, enlistOrigin);        
     }
 
     @Override
@@ -205,11 +206,11 @@ public interface DependentPromise<T> extends Promise<T> {
     @Override
     default DependentPromise<T> orTimeout(long timeout, TimeUnit unit, 
                                           boolean cancelOnTimeout) {
-        return orTimeout(AsyncInternals.toDuration(timeout, unit), cancelOnTimeout);
+        return orTimeout(SchedulerUtils.toDuration(timeout, unit), cancelOnTimeout);
     }
     default DependentPromise<T> orTimeout(long timeout, TimeUnit unit, 
                                           boolean cancelOnTimeout, boolean enlistOrigin) {
-        return orTimeout(AsyncInternals.toDuration(timeout, unit), cancelOnTimeout, enlistOrigin);
+        return orTimeout(SchedulerUtils.toDuration(timeout, unit), cancelOnTimeout, enlistOrigin);
     }
 
     @Override
@@ -234,12 +235,12 @@ public interface DependentPromise<T> extends Promise<T> {
     default DependentPromise<T> onTimeout(T value, 
                                           long timeout, TimeUnit unit, 
                                           boolean cancelOnTimeout) {
-        return onTimeout(value, AsyncInternals.toDuration(timeout, unit), cancelOnTimeout);
+        return onTimeout(value, SchedulerUtils.toDuration(timeout, unit), cancelOnTimeout);
     }
     default DependentPromise<T> onTimeout(T value, 
                                           long timeout, TimeUnit unit, 
                                           boolean cancelOnTimeout, boolean enlistOrigin) {
-        return onTimeout(value, AsyncInternals.toDuration(timeout, unit), cancelOnTimeout, enlistOrigin);
+        return onTimeout(value, SchedulerUtils.toDuration(timeout, unit), cancelOnTimeout, enlistOrigin);
     }
 
     @Override
@@ -263,12 +264,12 @@ public interface DependentPromise<T> extends Promise<T> {
     default DependentPromise<T> onTimeout(Supplier<? extends T> supplier, 
                                           long timeout, TimeUnit unit, 
                                           boolean cancelOnTimeout) {
-        return onTimeout(supplier, AsyncInternals.toDuration(timeout, unit), cancelOnTimeout);
+        return onTimeout(supplier, SchedulerUtils.toDuration(timeout, unit), cancelOnTimeout);
     }
     default DependentPromise<T> onTimeout(Supplier<? extends T> supplier, 
                                           long timeout, TimeUnit unit, 
                                           boolean cancelOnTimeout, boolean enlistOrigin) {
-        return onTimeout(supplier, AsyncInternals.toDuration(timeout, unit), cancelOnTimeout, enlistOrigin);
+        return onTimeout(supplier, SchedulerUtils.toDuration(timeout, unit), cancelOnTimeout, enlistOrigin);
     }
 
     @Override

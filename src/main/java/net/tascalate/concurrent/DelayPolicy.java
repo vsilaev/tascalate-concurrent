@@ -27,6 +27,7 @@ import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 
+import net.tascalate.concurrent.core.SchedulerUtils;
 import net.tascalate.concurrent.delays.BoundedMaxDelayPolicy;
 import net.tascalate.concurrent.delays.BoundedMinDelayPolicy;
 import net.tascalate.concurrent.delays.ExponentialDelayPolicy;
@@ -110,7 +111,7 @@ public interface DelayPolicy<T> {
      * @return a new fixed interval delay policy
      */
     public static <T> DelayPolicy<T> fixedInterval(long interval, TimeUnit timeUnit) {
-        return fixedInterval(AsyncInternals.toDuration(interval, timeUnit));
+        return fixedInterval(SchedulerUtils.toDuration(interval, timeUnit));
     }
 
     /**
@@ -157,7 +158,7 @@ public interface DelayPolicy<T> {
      * @return a new exponential delay policy
      */
     public static <T> DelayPolicy<T> exponential(long initialDelay, TimeUnit timeUnit, double multiplier) {
-        return exponential(AsyncInternals.toDuration(initialDelay, timeUnit), multiplier);
+        return exponential(SchedulerUtils.toDuration(initialDelay, timeUnit), multiplier);
     }
 
     /**
@@ -200,7 +201,7 @@ public interface DelayPolicy<T> {
      * @return a new delay policy with uniform jitter applied
      */
     default DelayPolicy<T> withUniformJitter(long range, TimeUnit timeUnit) {
-        return withUniformJitter(AsyncInternals.toDuration(range, timeUnit));
+        return withUniformJitter(SchedulerUtils.toDuration(range, timeUnit));
     }
 
     /**
@@ -260,7 +261,7 @@ public interface DelayPolicy<T> {
      * @return a new delay policy with a minimum delay bound
      */
     default DelayPolicy<T> withMinDelay(long minDelay, TimeUnit timeUnit) {
-        return withMinDelay(AsyncInternals.toDuration(minDelay, timeUnit));
+        return withMinDelay(SchedulerUtils.toDuration(minDelay, timeUnit));
     }
 
     /**
@@ -300,7 +301,7 @@ public interface DelayPolicy<T> {
      * @return a new delay policy with a maximum delay bound
      */
     default DelayPolicy<T> withMaxDelay(long maxDelay, TimeUnit timeUnit) {
-        return withMaxDelay(AsyncInternals.toDuration(maxDelay, timeUnit));
+        return withMaxDelay(SchedulerUtils.toDuration(maxDelay, timeUnit));
     }
 
     /**
