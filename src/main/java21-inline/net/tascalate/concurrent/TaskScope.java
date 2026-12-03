@@ -890,12 +890,13 @@ public class TaskScope implements AutoCloseable {
      * </p>
      *
      * @param awaitTermination the maximum time to wait for running tasks, or null to wait indefinitely
+     * @return {@code true} if all executions finished, {@code false} if the wait expired 
      * @throws IllegalStateException    if called from a thread other than the scope owner
      * @throws IllegalArgumentException if {@code awaitTermination} is negative
      * @see #reset()
      * @see #isIdle()
      */
-    public void reset(Duration awaitTermination) {
+    public boolean reset(Duration awaitTermination) {
         if (null != awaitTermination && awaitTermination.isNegative()) {
             throw new IllegalArgumentException("awaitTermination may not be negative");
         }
@@ -905,11 +906,12 @@ public class TaskScope implements AutoCloseable {
         // Remove enlisted futures
         allFutures.clear();
         // Await all threads finished
-        awaitIdle(awaitTermination); 
+        boolean finished = awaitIdle(awaitTermination); 
         // Drain the completion queue
         while (completionService.poll() != null) {
             // discard
         }
+        return finished;
     }
 
     /**
@@ -971,12 +973,13 @@ public class TaskScope implements AutoCloseable {
      * </p>
      *
      * @param awaitTermination the maximum time to wait for running tasks, or null to wait indefinitely
+     * @return {@code true} if all executions finished, {@code false} if the wait expired 
      * @throws IllegalArgumentException if {@code awaitTermination} is negative
      * @see #close()
      * @see #reset(Duration)
      * @see #isIdle()
      */
-    public void close(Duration awaitTermination) {
+    public boolean close(Duration awaitTermination) {
         if (null != awaitTermination && awaitTermination.isNegative()) {
             throw new IllegalArgumentException("awaitTermination may not be negative");
         }
@@ -985,11 +988,12 @@ public class TaskScope implements AutoCloseable {
             timeoutPromise.cancel(true);
         }
 
-        reset(awaitTermination);
+        boolean finished = reset(awaitTermination);
 
         if (ownExecutor && null != executorService) {
             executorService.shutdownNow();
         }
+        return finished;
     }
     
     /**
