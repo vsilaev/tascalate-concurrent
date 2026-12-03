@@ -36,7 +36,7 @@ try  (TaskScope scope = TaskScope.builder().build())  {
                                .map(String.class::cast)
                                .toList();
     ...
-}  // try-with-resources can
+}  // try-with-resources cancels remaining tasks and waits for them to finish
 ```
 Key advantages over the JDK API:
 
