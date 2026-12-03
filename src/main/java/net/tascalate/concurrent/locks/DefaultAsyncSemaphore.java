@@ -15,6 +15,8 @@
  */
 package net.tascalate.concurrent.locks;
 
+import net.tascalate.concurrent.Promise;
+
 /**
  * The default permit-based implementation of {@link AsyncSemaphore}, built on
  * {@link AsyncSemaphoreBase}.
@@ -61,6 +63,17 @@ public class DefaultAsyncSemaphore extends AsyncSemaphoreBase<Long>
      @Override
      public boolean tryAcquire(long permits) {
          return tryAcquireInternal(permits);
+     }
+     
+     /**
+      * {@inheritDoc}
+      * <p>
+      * Makes the package-private base implementation public for this flavour
+      * </p>
+      */
+     @Override
+     public Promise<Long> acquire(long permits) {
+         return super.acquire(permits);
      }
 
      /**

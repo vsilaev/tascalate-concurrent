@@ -183,7 +183,7 @@ abstract class AsyncSemaphoreBase<T> {
      * @return a promise that completes with the token payload once the permits are
      *         reserved; already complete when the permits were available immediately
      */
-    public Promise<T> acquire(long permits) {
+    protected Promise<T> acquire(long permits) {
         // argument validation is in tryAcquireInternal
         if (tryAcquireInternal(permits)) {
             return Promises.success(createPromisePayload(permits));
@@ -213,6 +213,19 @@ abstract class AsyncSemaphoreBase<T> {
                 permits, current, totalPermits
             ));
         }
+        nextWaiters();
+    }
+    
+    /**
+     * Resets the available permits to the full {@code totalPermits} and wakes
+     * queued waiters.
+     * <p>
+     * This is intended for time-windowed rate-limiters where capacity is restored
+     * by a window boundary rather than by token release.
+     * </p>
+     */
+    protected final void resetPermitsToFullAndWake() {
+        AVAILABLE_PERMITS.set(this, totalPermits);
         nextWaiters();
     }
 

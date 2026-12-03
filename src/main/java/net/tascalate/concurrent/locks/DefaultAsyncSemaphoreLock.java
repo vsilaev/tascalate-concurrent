@@ -17,6 +17,8 @@ package net.tascalate.concurrent.locks;
 
 import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 
+import net.tascalate.concurrent.Promise;
+
 /**
  * The default token-based implementation of {@link AsyncSemaphoreLock}, built on
  * {@link AsyncSemaphoreBase}.
@@ -82,6 +84,17 @@ public class DefaultAsyncSemaphoreLock extends AsyncSemaphoreBase<AsyncSemaphore
          } else {
              return null;
          }
+     }
+     
+     /**
+      * {@inheritDoc}
+      * <p>
+      * Makes the package-private base implementation public for this flavour
+      * </p>
+      */
+     @Override
+     public Promise<AsyncSemaphoreLock.Token> acquire(long permits) {
+         return super.acquire(permits);
      }
 
      /**

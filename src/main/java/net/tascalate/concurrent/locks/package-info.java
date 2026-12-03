@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+
 /**
  * Asynchronous, non-blocking analogs of the standard {@code java.util.concurrent}
  * synchronizers &mdash; locks, semaphores, and countdown latches &mdash; built on the
@@ -106,6 +107,35 @@
  * );
  * }</pre>
  *
+ * <h2>The asynchronous rate limiter</h2>
+ * <p>
+ * {@link net.tascalate.concurrent.locks.AsyncRateLimiter} restricts the number of acquisitions
+ * within a fixed time window. Unlike a semaphore, where capacity is restored by explicitly
+ * releasing tokens, a rate limiter restores capacity based on the passage of time.
+ * </p>
+ * <p>
+ * Two fixed-window strategies are provided:
+ * </p>
+ * <ul>
+ * <li><b>Invocation-based ({@link net.tascalate.concurrent.locks.AsyncRateLimiter#onAcquire(int, java.time.Duration)}):</b>
+ *   limits the number of invocation <em>starts</em> per window. Releasing a token is a no-op;
+ *   capacity is restored only when the next time window begins. Ideal for strict API rate limits.</li>
+ * <li><b>Completion-based ({@link net.tascalate.concurrent.locks.AsyncRateLimiter#onLease(int, java.time.Duration)}):</b>
+ *   limits the number of invocations per window and delays the transition to the next window
+ *   until all tokens granted in the current window have been released (i.e., the guarded actions
+ *   have completed). This prevents the limiter from starting a new batch of tasks if the previous
+ *   batch is still running, without interrupting or timing out the running tasks.</li>
+ * </ul>
+ * <pre>{@code
+ * // Strict API rate limit: 100 requests per second
+ * AsyncRateLimiter apiLimiter = AsyncRateLimiter.byInvocation(100, Duration.ofSeconds(1));
+ * Promise<Data> data = apiLimiter.guard(() -> callExternalApiAsync());
+ *
+ * // Concurrency-aware batch limit: 6 concurrent DB queries per minute
+ * AsyncRateLimiter dbLimiter = AsyncRateLimiter.byCompletion(6, Duration.ofMinutes(1));
+ * Promise<Result> result = dbLimiter.guard(() -> runLongDbQueryAsync());
+ * }</pre>
+ *
  * <h2>The asynchronous latch</h2>
  * <p>
  * {@link net.tascalate.concurrent.locks.AsyncCountDownLatch} replaces the blocking
@@ -150,6 +180,7 @@
  * @see net.tascalate.concurrent.locks.AsyncExclusiveLock
  * @see net.tascalate.concurrent.locks.AsyncSemaphoreLock
  * @see net.tascalate.concurrent.locks.AsyncSemaphore
+ * @see net.tascalate.concurrent.locks.AsyncRateLimiter
  * @see net.tascalate.concurrent.locks.AsyncCountDownLatch
  */
 package net.tascalate.concurrent.locks;

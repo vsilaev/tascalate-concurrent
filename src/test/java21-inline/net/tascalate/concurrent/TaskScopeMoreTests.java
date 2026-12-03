@@ -877,6 +877,7 @@ public class TaskScopeMoreTests {
         try (TaskScope scope = TaskScope.builder().build()) {
             Promise<String> slow = scope.fork(() -> { Thread.sleep(30_000); return "slow"; });
             slow.orTimeout(Duration.ofMillis(100), true);
+            
             scope.fork(() -> "fast");
             awaitTrue("slow task must be cancelled", () -> slow.isIn(Promise.State.CANCELLED));
 
