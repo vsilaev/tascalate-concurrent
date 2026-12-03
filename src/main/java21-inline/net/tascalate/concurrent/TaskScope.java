@@ -44,6 +44,7 @@ import net.tascalate.concurrent.var.ContextRelay;
 /**
  * A structured-concurrency scope that manages a set of forked asynchronous tasks,
  * adapted to work seamlessly with the Tascalate Concurrent {@link Promise} API.
+ * Requires JDK 21 or later.
  *
  * <h2>Comparison with the JDK {@code StructuredTaskScope}</h2>
  * <p>
@@ -53,14 +54,18 @@ import net.tascalate.concurrent.var.ContextRelay;
  * {@code allUntil(...)}, or a hand-written {@code Joiner} implementation.
  * While useful for simple scenarios, these joiners become cumbersome when complex
  * aggregation logic is required (e.g., "wait for the first 3 successes, ignore
- * failures, and cancel the rest").
+ * failures, and cancel the rest"). It is also a preview API requiring
+ * {@code --enable-preview}, and its {@code Subtask} handles may only be read after
+ * {@code join()} has returned.
  * </p>
  * <p>
  * {@code TaskScope} takes a fundamentally different approach: instead of predefined
  * joiners, it exposes completed tasks as a <b>lazy Java {@link Stream}</b> via
- * {@link #completions()}. Because {@link Promise.State} constants implement
- * {@link java.util.function.Predicate}, you can use them directly in
- * {@code Stream.filter()} for highly expressive, declarative combinator logic:
+ * {@link #completions()}. Every forked task is a {@link Promise} -- a cancellable,
+ * interruptible {@link java.util.concurrent.CompletionStage} that may be composed,
+ * timed out or retried independently of the scope. Because {@link Promise.State}
+ * constants implement {@link java.util.function.Predicate}, you can use them directly
+ * in {@code Stream.filter()} for highly expressive, declarative combinator logic:
  * </p>
  * <pre>{@code
  * try (TaskScope scope = TaskScope.builder().build()) {
@@ -70,11 +75,12 @@ import net.tascalate.concurrent.var.ContextRelay;
  *
  *     List<String> results = scope.completions()
  *         .filter(Promise.State.SUCCESS)   // Promise.State is a Predicate<Promise<?>>
- *         .map(Promise::join)
+ *         .map(Promise::join)              // Stream<Object>: the scope is heterogeneous
  *         .limit(3)                        // Short-circuits after 3 successes
+ *         .map(String.class::cast)
  *         .toList();                       // JDK 16+ Stream API
  *
- * } // try-with-resources cancels all remaining uncompleted tasks here
+ * } // try-with-resources cancels the remaining tasks and waits for them to finish
  * }</pre>
  *
  * <h2>Key Characteristics</h2>
@@ -82,21 +88,32 @@ import net.tascalate.concurrent.var.ContextRelay;
  *   <li><b>Lazy Stream-based consumption:</b> {@link #completions()} yields tasks
  *       exactly as they finish. Short-circuiting stream operations ({@code limit},
  *       {@code findFirst}, {@code takeWhile}) stop consumption early, and the
- *       enclosing {@code try-with-resources} block automatically cancels remaining tasks.</li>
- *   <li><b>Single-threaded lifecycle:</b> {@link #close()} and {@link #reset()} are
- *       guaranteed to execute on the thread that created the scope. No background
- *       timer threads are used.</li>
+ *       enclosing {@code try-with-resources} block cancels the remaining tasks and
+ *       waits for them to finish.</li>
+ *   <li><b>Owner-thread confinement:</b> forking, consuming completions,
+ *       {@link #reset()} and {@link #close()} must all be performed by the thread
+ *       that created the scope; any other thread receives an
+ *       {@link IllegalStateException}. The scope owns no background timer thread.</li>
+ *   <li><b>Termination guarantee:</b> cleanup does not merely request cancellation,
+ *       it waits for the running tasks to leave the user code -- see
+ *       <i>Termination Support</i> below.</li>
  *   <li><b>Reusable via {@link #reset()}:</b> Unlike the JDK's single-use
  *       {@code StructuredTaskScope}, a {@code TaskScope} can be reset and reused
  *       for multiple independent batches of work within the same thread.</li>
- *   <li><b>Nested scopes via {@link #toBuilder()}:</b> A child scope can inherit
- *       the parent's executor and context relay while maintaining its own lifecycle.</li>
+ *   <li><b>Any executor:</b> virtual threads by default, or an existing pool supplied
+ *       via {@link Builder#executor(ExecutorService)}; the ownership flag decides
+ *       whether {@link #close()} shuts that executor down.</li>
+ *   <li><b>Nested scopes via {@link #toBuilder()}:</b> A child scope inherits the
+ *       parent's executor and context relay while maintaining its own lifecycle, and
+ *       never owns -- hence never shuts down -- the inherited executor.</li>
+ *   <li><b>Context propagation:</b> {@link Builder#contextualizer(ContextRelay)}
+ *       applies a context snapshot to every forked task and clears it afterwards.</li>
  * </ul>
  *
  * <h2>Timeout Support</h2>
  * <p>
  * A pragmatic scope-level timeout can be configured via
- * {@link Builder#timeout(Duration)}.
+ * {@link Builder#timeout(Duration)} and inspected with {@link #isTimedOut()}.
  * </p>
  * <p>
  * When the timeout expires, the scope is marked as timed out and all currently
@@ -110,9 +127,9 @@ import net.tascalate.concurrent.var.ContextRelay;
  * {@link TimeoutException}.
  * </p>
  * <p>
- * The timeout is scheduled through {@link AsyncInternals#delay(Duration)} and
+ * The timeout is scheduled through {@code AsyncInternals.delay(Duration)} and
  * therefore does not require the scope itself to own or manage a background
- * timer thread. The timeout does not break the single-threaded nature of
+ * timer thread. The timeout does not break the owner-thread confinement of
  * {@link #close()} and {@link #reset()}; those methods still perform the
  * structural cleanup exclusively on the owner thread.
  * </p>
@@ -131,27 +148,30 @@ import net.tascalate.concurrent.var.ContextRelay;
  *
  * <h2>Termination Support</h2>
  * <p>
- * Both {@link #reset()} and {@link #close()} cancel the remaining forked tasks and
- * then wait for the already running ones to leave the user code, so that no forked
+ * {@link #reset()} and {@link #close()} cancel the remaining forked tasks and then
+ * wait for the already running ones to leave the user code, so that no forked
  * execution outlives the scope. Tasks cancelled <b>before</b> they started are
- * released immediately by their completion hook and are never waited for.
+ * released immediately by their completion hook: they are never waited for and
+ * never execute user code.
  * </p>
  * <p>
  * The wait is unbounded by default, matching the semantics of the JDK's
  * {@code StructuredTaskScope}. When forked code may block in non-interruptible
  * operations, use the bounded overloads {@link #reset(Duration)} and
- * {@link #close(Duration)} instead:
+ * {@link #close(Duration)}, which report the outcome instead of blocking forever:
  * </p>
  * <pre>{@code
- * scope.reset(Duration.ofSeconds(5)); // Reuse the scope, wait at most 5 seconds
- * if (!scope.isIdle()) {
+ * if (!scope.reset(Duration.ofSeconds(5))) {
  *     // Some tasks are still unwinding -- their results may arrive later
  * }
  * }</pre>
  * <p>
  * The wait ignores interrupts of the owner thread and restores its interrupted
- * status on return. Neither overload throws when the wait expires; use
- * {@link #isIdle()} to detect stragglers.
+ * status on return. Neither overload throws when the wait expires: both return
+ * {@code false} if executions were still running when the wait ended, while
+ * {@link #isIdle()} reports the current state. Results arriving after an expired
+ * wait are stale and are silently discarded by {@link #completions()},
+ * {@link #take()} and {@link #takeValue()}, so they never leak into a later batch.
  * </p>
  * <p>
  * Note that {@code try}-with-resources always invokes the no-argument
@@ -730,6 +750,12 @@ public class TaskScope implements AutoCloseable {
      * Returns a <b>lazy</b> {@link Stream} of {@link Promise} objects, yielding tasks
      * exactly as they complete (in completion order, not fork order).
      * <p>
+     * The stream yields every forked task that has not yet been consumed, regardless
+     * of its outcome: successful, failed, or cancelled tasks all appear. Use
+     * {@code Stream.filter(Promise.State.SUCCESS)} to skip failures and cancellations,
+     * or {@code Promise.State.FAILED} to inspect errors.
+     * </p>
+     * <p>
      * Because {@link Promise.State} constants implement {@link java.util.function.Predicate},
      * they can be used directly in {@code Stream.filter()} for highly expressive
      * combinator logic:
@@ -756,7 +782,8 @@ public class TaskScope implements AutoCloseable {
      * <p>
      * Short-circuiting operations ({@code limit}, {@code findFirst}, {@code takeWhile})
      * stop consuming the stream early. When the enclosing {@code try-with-resources}
-     * block exits, {@link #close()} cancels all remaining uncompleted tasks.
+     * block exits, {@link #close()} cancels all remaining uncompleted tasks and waits
+     * for them to finish.
      * </p>
      * <p>
      * <b>Global batch timeout pattern:</b> Fork a "sleep" task first, then use
@@ -778,9 +805,20 @@ public class TaskScope implements AutoCloseable {
      *     .map(Promise::join)
      *     .toList();
      * }</pre>
+     * <p>
+     * <b>Stale completions:</b> When {@link #reset(Duration)} or
+     * {@link #close(Duration)} expires before all tasks finish, those stragglers may
+     * enqueue their results after the scope has already been reset for a new batch.
+     * Such stale completions are silently discarded by this method and never appear
+     * in the returned stream, so they cannot leak into later batches.
+     * </p>
      *
      * @return a lazy stream of completed promises
-     * @throws IllegalStateException if consumed from a thread other than the scope owner
+     * @throws IllegalStateException if the stream is consumed from a thread other
+     *                               than the scope owner (thrown by the iterator's
+     *                               {@code next()} method)
+     * @see #take()
+     * @see #takeValue()
      */
     public Stream<Promise<Object>> completions() {
         Iterator<Promise<Object>> iterator = new Iterator<Promise<Object>>() {
@@ -873,14 +911,14 @@ public class TaskScope implements AutoCloseable {
      *   <li>a positive duration — wait up to that duration.</li>
      * </ul>
      * <p>
+     * <p>
      * This method <b>never throws</b> when the wait expires: stragglers remain
      * cancelled but may still be running, and such a task may enqueue its result
-     * after the completion queue has been drained. Use {@link #isIdle()} to detect
-     * this case:
+     * after the completion queue has been drained. The returned value reports
+     * whether every execution had finished when the wait ended:
      * </p>
      * <pre>{@code
-     * scope.reset(Duration.ofSeconds(5));
-     * if (!scope.isIdle()) {
+     * if (!scope.reset(Duration.ofSeconds(5))) {
      *     // Some tasks are still unwinding -- do not reuse the scope blindly
      * }
      * }</pre>
@@ -945,10 +983,10 @@ public class TaskScope implements AutoCloseable {
     }
 
     /**
-     * Closes this scope: cancels all remaining forked tasks via
-     * {@link #reset(Duration)}, waits at most {@code awaitTermination} for the
-     * running ones to finish, cancels the scope-level timeout if it has not fired
-     * yet, and shuts down the executor <b>only if this scope owns it</b>.
+     * Closes this scope: cancels the scope-level timeout if it has not fired yet,
+     * cancels all remaining forked tasks via {@link #reset(Duration)} and waits at
+     * most {@code awaitTermination} for the running ones to finish, then shuts down
+     * the executor <b>only if this scope owns it</b>.
      * <p>
      * Ownership rules are identical to {@link #close()}.
      * </p>
@@ -963,9 +1001,10 @@ public class TaskScope implements AutoCloseable {
      * <p>
      * This method <b>never throws</b> when the wait expires, so it is safe to call
      * from a {@code finally} block without masking the outcome of the guarded code.
-     * An owned executor is still shut down via {@link ExecutorService#shutdownNow()},
-     * which interrupts the stragglers once more; use {@link #isIdle()} to check
-     * whether any execution was still running when the wait expired.
+     * The returned value reports the state <b>at the moment the wait ended</b>: an
+     * owned executor is still shut down via {@link ExecutorService#shutdownNow()},
+     * which interrupts the stragglers once more, so {@link #isIdle()} may already
+     * return {@code true} afterwards even when this method reported {@code false}.
      * </p>
      * <p>
      * Note that {@code try}-with-resources always invokes the no-argument
@@ -973,7 +1012,9 @@ public class TaskScope implements AutoCloseable {
      * </p>
      *
      * @param awaitTermination the maximum time to wait for running tasks, or null to wait indefinitely
-     * @return {@code true} if all executions finished, {@code false} if the wait expired 
+     * @return {@code true} if all executions finished, {@code false} if the wait expired;
+     *         always {@code true} when {@code awaitTermination} is null
+     * @throws IllegalStateException    if called from a thread other than the scope owner
      * @throws IllegalArgumentException if {@code awaitTermination} is negative
      * @see #close()
      * @see #reset(Duration)
@@ -1020,9 +1061,8 @@ public class TaskScope implements AutoCloseable {
      * task submitted to this scope has either finished executing or was released
      * because it never started.
      * <p>
-     * After {@link #reset(Duration)} or {@link #close(Duration)} a {@code false}
-     * result means the grace period expired with stragglers still inside the user
-     * code; their results may still arrive in the completion queue afterwards.
+     * A {@code false} result means some execution is still pending or running - typically because a 
+     * bounded {@link #reset(Duration)} / {@link #close(Duration)} expired, or because new tasks were forked since.
      * </p>
      *
      * @return {@code true} if the scope has no live executions
