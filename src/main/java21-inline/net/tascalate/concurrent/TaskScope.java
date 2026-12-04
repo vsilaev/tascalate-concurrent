@@ -68,7 +68,7 @@ import net.tascalate.concurrent.var.ContextRelay;
  * in {@code Stream.filter()} for highly expressive, declarative combinator logic:
  * </p>
  * <pre>{@code
- * try (TaskScope scope = TaskScope.builder().build()) {
+ * try (TaskScope<String> scope = TaskScope.builder().build()) {
  *     for (String url : urls) {
  *         scope.fork(() -> fetchFromUrl(url));
  *     }
@@ -77,7 +77,6 @@ import net.tascalate.concurrent.var.ContextRelay;
  *         .filter(Promise.State.SUCCESS)   // Promise.State is a Predicate<Promise<?>>
  *         .map(Promise::join)              // Stream<Object>: the scope is heterogeneous
  *         .limit(3)                        // Short-circuits after 3 successes
- *         .map(String.class::cast)
  *         .toList();                       // JDK 16+ Stream API
  *
  * } // try-with-resources cancels the remaining tasks and waits for them to finish
@@ -183,8 +182,9 @@ import net.tascalate.concurrent.var.ContextRelay;
  * @see Promise.State
  * @see TaskCompletionService
  * @see ContextRelay
+ * @param <T>  the result type of the tasks managed by the scope
  */
-public class TaskScope implements AutoCloseable {
+public class TaskScope<T> implements AutoCloseable {
 
     /** Monotonically increasing counter for auto-generated scope names. */
     private static final AtomicLong SCOPE_ID = new AtomicLong(0);
@@ -205,7 +205,7 @@ public class TaskScope implements AutoCloseable {
     private final boolean ownExecutor;
 
     /** Completion service that tracks submitted tasks and their results. */
-    private final TaskCompletionService<Object> completionService;
+    private final TaskCompletionService<T> completionService;
 
     /** Optional context relay applied to every forked task. */
     private final ContextRelay<?> contextualizer;
@@ -321,7 +321,7 @@ public class TaskScope implements AutoCloseable {
      *
      * <h3>Example: Nested Scopes</h3>
      * <pre>{@code
-     * try (TaskScope parent = TaskScope.builder()
+     * try (var parent = TaskScope.builder()
      *         .name("ParentScope")
      *         .threadFactory(Thread.ofVirtual().name("agg-", 0).factory())
      *         .contextualizer(traceRelay)
@@ -330,7 +330,7 @@ public class TaskScope implements AutoCloseable {
      *     parent.fork(() -> fetchMetadata());
      *
      *     // Child inherits executor + contextualizer, gets a new auto-generated name
-     *     try (TaskScope child = parent.toBuilder()
+     *     try (var child = parent.toBuilder()
      *             .name("ChildDetailFetch")  // optional: override the auto name
      *             .build()) {
      *
@@ -594,7 +594,26 @@ public class TaskScope implements AutoCloseable {
         }
 
         /**
+         * Builds and returns a new {@link TaskScope} instance, inferring the type {@code T}
+         * from the surrounding context.
+         * <p>
+         * Use {@link #build(Class)} if the Java compiler cannot infer the generic type.
+         * </p>
+         *
+         * @param <T> the result type of the tasks managed by the scope
+         * @return the configured task scope
+         * @see #build(Class)
+         */
+        public <T> TaskScope<T> build() {
+            return build(null);
+        }
+        
+        /**
          * Builds and returns a new {@link TaskScope} instance.
+         * The explicit {@code type} parameter is provided to help the Java compiler
+         * infer the generic type {@code <T>} in contexts where it otherwise could not
+         * (e.g., when assigning to a raw type or passing to an untyped method).
+         * </p> 
          * <p>
          * Resolution order for the executor:
          * </p>
@@ -611,10 +630,10 @@ public class TaskScope implements AutoCloseable {
          * If no name was set via {@link #name(String)}, a unique name is auto-generated
          * in the form {@code "scope_N"}.
          * </p>
-         *
+         * @param <T>  the result type of the tasks managed by the scope
          * @return the configured task scope
          */
-        public TaskScope build() {
+        public <T> TaskScope<T> build(Class<T> type) {
             String actualName = (name != null) ? name : nextGeneratedName();
 
             ExecutorService actualExecutor;
@@ -632,7 +651,7 @@ public class TaskScope implements AutoCloseable {
                 actualOwnExecutor = true;
             }
 
-            return new TaskScope(
+            return new TaskScope<T>(
                 actualName,
                 actualExecutor,
                 actualOwnExecutor,
@@ -659,39 +678,15 @@ public class TaskScope implements AutoCloseable {
      * </p>
      *
      * @param code the runnable to execute
-     * @return a {@link Promise}{@code <Void>} representing the forked task
+     * @return a {@link Promise}{@code <T>} representing the forked task
      * @throws IllegalStateException if called from a thread other than the scope owner
      * @throws CompletionException   if the scope-level timeout has already fired
      */
-    @SuppressWarnings("unchecked")
-    public Promise<Void> fork(Runnable code) {
-        checkOwner();
-        checkTimeout(); // Fast-path: throw immediately if already timed out
-
-        TrackedRunnable contextualized = new TrackedRunnable(
-            (null == contextualizer) ? code : contextualizer.contextual(code)
-        );
-        
-        // Execute and enlist
-        Promise<?> result = null;
-        try {
-            result = completionService.submit(contextualized, null);
-        } finally {
-            if (result == null) {
-                contextualized.release();
-            } else {
-                result.whenComplete((r,e) -> contextualized.releaseIfNeverStarted());
-                allFutures.add(result);
-            }
-        }
-
-        // Double-check: if timeout fired exactly between our early check and enlistment,
-        // the timer thread's iteration might have missed this task. We cancel it here.
-        if (timedOut) {
-            result.cancel(true);
-        }
-        
-        return (Promise<Void>) result;
+    public Promise<T> fork(Runnable code) {
+        return fork(() -> {
+            code.run();
+            return null;
+        });
     }
 
     /**
@@ -706,25 +701,26 @@ public class TaskScope implements AutoCloseable {
      * {@link CompletionException} wrapping a {@link TimeoutException}.
      * </p>
      *
-     * @param <T>  the result type of the callable
+     * @param <V>  the result type of the callable, must be a sublcass of {@ code <T>}
      * @param code the callable to execute
-     * @return a {@link Promise}{@code <T>} representing the forked task
+     * @return a {@link Promise}{@code <V>} representing the forked task
      * @throws IllegalStateException if called from a thread other than the scope owner
      * @throws CompletionException   if the scope-level timeout has already fired
      */
-    @SuppressWarnings("unchecked")
-    public <T> Promise<T> fork(Callable<T> code) {
+    public <V extends T> Promise<V> fork(Callable<V> code) {
         checkOwner();
         checkTimeout(); // Fast-path: throw immediately if already timed out
 
-        TrackedCallable<T> contextualized = new TrackedCallable<>(
+        TrackedCallable<V> contextualized = new TrackedCallable<>(
             (null == contextualizer) ? code : contextualizer.contextual(code)
         );
         
         // Execute and enlist
-        Promise<?> result = null;
+        Promise<V> result = null;
         try {
-            result = completionService.submit((Callable<Object>) contextualized);
+            @SuppressWarnings("unchecked")
+            Promise<V> submitted = (Promise<V>)completionService.submit((Callable<T>)contextualized); 
+            result = submitted;
         } finally {
             if (null == result) {
                 contextualized.release();
@@ -734,12 +730,13 @@ public class TaskScope implements AutoCloseable {
             }
         }
 
-        // Double-check: catch the race window where timer fired but missed this task
+        // Double-check: if timeout fired exactly between our early check and enlistment,
+        // the timer thread's iteration might have missed this task. We cancel it here.
         if (timedOut) {
             result.cancel(true);
         }
         
-        return (Promise<T>) result;
+        return result;
     }
 
     // =========================================================================
@@ -762,20 +759,20 @@ public class TaskScope implements AutoCloseable {
      * </p>
      * <pre>{@code
      * // Emulates Promises.any: first successful result wins
-     * Optional<Object> result = scope.completions()
+     * Optional<T> result = scope.completions()
      *     .filter(Promise.State.SUCCESS)
      *     .map(Promise::join)
      *     .findFirst();
      *
      * // Emulates Promises.atLeast(N): collect N successes, tolerate failures
-     * List<Object> quorum = scope.completions()
+     * List<T> quorum = scope.completions()
      *     .filter(Promise.State.SUCCESS)
      *     .map(Promise::join)
      *     .limit(5)
      *     .toList();
      *
      * // Emulates Promises.all: fail-fast on first error
-     * List<Object> all = scope.completions()
+     * List<T> all = scope.completions()
      *     .map(Promise::join)  // throws CompletionException on first failure
      *     .toList();
      * }</pre>
@@ -790,7 +787,7 @@ public class TaskScope implements AutoCloseable {
      * {@code takeWhile} to stop when it completes:
      * </p>
      * <pre>{@code
-     * Promise<Object> timeout = scope.fork(() -> {
+     * Promise<T> timeout = scope.fork(() -> {
      *     Thread.sleep(Duration.ofSeconds(5));
      *     return "TIMEOUT";
      * });
@@ -799,7 +796,7 @@ public class TaskScope implements AutoCloseable {
      *     scope.fork(() -> doWork(i));
      * }
      *
-     * List<Object> results = scope.completions()
+     * List<T> results = scope.completions()
      *     .takeWhile(p -> p != timeout)  // stops when timeout task completes
      *     .filter(Promise.State.SUCCESS)
      *     .map(Promise::join)
@@ -820,13 +817,13 @@ public class TaskScope implements AutoCloseable {
      * @see #take()
      * @see #takeValue()
      */
-    public Stream<Promise<Object>> completions() {
-        Iterator<Promise<Object>> iterator = new Iterator<Promise<Object>>() {
+    public Stream<Promise<T>> completions() {
+        Iterator<Promise<T>> iterator = new Iterator<Promise<T>>() {
             @Override
-            public Promise<Object> next() {
+            public Promise<T> next() {
                 try {
                     checkOwner();
-                    Promise<Object> result;
+                    Promise<T> result;
                     do {
                         if (allFutures.isEmpty()) {
                             throw new ConcurrentModificationException();
@@ -866,7 +863,7 @@ public class TaskScope implements AutoCloseable {
      * within the same thread:
      * </p>
      * <pre>{@code
-     * try (TaskScope scope = TaskScope.builder().build()) {
+     * try (var scope = TaskScope.builder().build()) {
      *     // Batch 1
      *     scope.fork(() -> processBatch1());
      *     scope.completions().map(Promise::join).toList();
@@ -1114,7 +1111,7 @@ public class TaskScope implements AutoCloseable {
      * @throws InterruptedException if the current thread is interrupted while waiting
      * @throws IllegalStateException if called from a thread other than the scope owner
      */
-    public Promise<Object> take() throws InterruptedException {
+    public Promise<T> take() throws InterruptedException {
         return take(ANY);
     }
 
@@ -1126,10 +1123,10 @@ public class TaskScope implements AutoCloseable {
      * @throws InterruptedException if the current thread is interrupted while waiting
      * @throws IllegalStateException if called from a thread other than the scope owner
      */
-    public Promise<Object> take(Predicate<Promise<?>> filter) throws InterruptedException {
+    public Promise<T> take(Predicate<Promise<?>> filter) throws InterruptedException {
         checkOwner();
         while (!allFutures.isEmpty()) {
-            Promise<Object> result = completionService.take();
+            Promise<T> result = completionService.take();
             if (!allFutures.remove(result)) {
                 continue; // Stale completion from a previous batch
             }
@@ -1166,7 +1163,7 @@ public class TaskScope implements AutoCloseable {
      * @throws IllegalStateException if called from a thread other than the scope owner
      * @see #takeValue(Predicate)
      */
-    public Optional<Object> takeValue() throws InterruptedException {
+    public Optional<T> takeValue() throws InterruptedException {
         return takeValue(ANY);
     }
 
@@ -1202,10 +1199,10 @@ public class TaskScope implements AutoCloseable {
      * @see #take(Predicate)
      * @see Promise.State
      */
-    public Optional<Object> takeValue(Predicate<Promise<?>> filter) throws InterruptedException {
+    public Optional<T> takeValue(Predicate<Promise<?>> filter) throws InterruptedException {
         checkOwner();
         while (!allFutures.isEmpty()) {
-            Promise<Object> result = completionService.take();
+            Promise<T> result = completionService.take();
             if (!allFutures.remove(result)) {
                 continue;
             }
@@ -1338,14 +1335,32 @@ public class TaskScope implements AutoCloseable {
     /** A predicate that matches any promise. Used as the default filter for take methods. */
     private static final Predicate<Promise<?>> ANY = p -> true;
     
-    abstract class AbstractTracked {
+    final class TrackedCallable<V extends T> implements Callable<V> {
         private static final int PENDING = 0;
         private static final int RUNNING = 1;
         private static final int RELEASED = 2;
         
         private final AtomicInteger state = new AtomicInteger(PENDING);
         
-        void acquire() {
+        private final Callable<V> delegate;
+        
+        TrackedCallable(Callable<V> delegate) { 
+            this.delegate = delegate;
+            acquire(); // Must be last: delegate has to be visible before enlistment
+        }
+        
+        @Override public V call() throws Exception {
+            if (!start()) {
+                return null; // Released by reset(); the promise is already cancelled
+            }
+            try {
+                return delegate.call();
+            } finally {
+                release();
+            }
+        }
+        
+        private void acquire() {
             lock.lock();
             try { 
                 live++; 
@@ -1355,12 +1370,12 @@ public class TaskScope implements AutoCloseable {
         }
         
         /** Claims the right to execute; false if the scope released this task first. */
-        boolean start() {
+        private boolean start() {
             return state.compareAndSet(PENDING, RUNNING);
         }
         
         /** Releases unconditionally: after execution, or when submission failed. */
-        void release() {
+        private void release() {
             if (RELEASED != state.getAndSet(RELEASED)) {
                 decrement();
             }
@@ -1381,46 +1396,7 @@ public class TaskScope implements AutoCloseable {
                 lock.unlock(); 
             }
         }
-    }
-    
-    final class TrackedRunnable extends AbstractTracked implements Runnable {
-        private final Runnable delegate;
-        
-        TrackedRunnable(Runnable delegate) { 
-            this.delegate = delegate;
-            acquire(); // Must be last: delegate has to be visible before enlistment
-        }
-        
-        @Override public void run() {
-            if (!start()) {
-                return; // Released by reset() -- user code must not start
-            }
-            try {
-                delegate.run();
-            } finally {
-                release();
-            }
-        }
-    }
-    
-    final class TrackedCallable<V> extends AbstractTracked implements Callable<V> {
-        private final Callable<V> delegate;
-        
-        TrackedCallable(Callable<V> delegate) { 
-            this.delegate = delegate;
-            acquire(); // Must be last: delegate has to be visible before enlistment
-        }
-        
-        @Override public V call() throws Exception {
-            if (!start()) {
-                return null; // Released by reset(); the promise is already cancelled
-            }
-            try {
-                return delegate.call();
-            } finally {
-                release();
-            }
-        }
+
     }
 
 }

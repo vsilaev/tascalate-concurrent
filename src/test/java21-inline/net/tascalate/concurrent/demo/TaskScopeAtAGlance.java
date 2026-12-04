@@ -48,11 +48,11 @@ public class TaskScopeAtAGlance {
 
         System.out.println("[Main] Starting main scope with 5s scope-level timeout...\n");
 
-        try (TaskScope scope = TaskScope.builder()
-                                        .name("MainScope")
-                                        .timeout(Duration.ofSeconds(5))
-                                        .contextualizer(relay)
-                                        .build()) {
+        try (var scope = TaskScope.builder()
+                                  .name("MainScope")
+                                  .timeout(Duration.ofSeconds(5))
+                                  .contextualizer(relay)
+                                  .build(String.class)) {
 
             // ------------------------------------------------------------
             // 1. Nested scope invocation as a separate fork from main scope
@@ -80,7 +80,6 @@ public class TaskScopeAtAGlance {
             scope.completions()
                  .filter(Promise.State.SUCCESS)
                  .map(Promise::join)
-                 .map(Object::toString)
                  .limit(quorumSize)
                  .toList();
 
@@ -127,7 +126,7 @@ public class TaskScopeAtAGlance {
 
         // Child scope inherits executor and contextualizer from parent scope,
         // but does not inherit the parent's timeout.
-        try (TaskScope nestedScope = parentScopeBuilder.name("NestedScope").build()) {
+        try (TaskScope<String> nestedScope = parentScopeBuilder.name("NestedScope").build()) {
 
             for (int i = 1; i <= 3; i++) {
                 final int detailId = i;
@@ -140,7 +139,6 @@ public class TaskScopeAtAGlance {
             return nestedScope.completions()
                               .filter(Promise.State.SUCCESS)
                               .map(Promise::join)
-                              .map(String.class::cast)
                               .limit(3)
                               .collect(Collectors.joining(" | "));
         }

@@ -50,7 +50,7 @@ public class TaskScopeTest {
 
     @Test
     public void testBuilderWithExplicitName() {
-        try (TaskScope scope = TaskScope.builder()
+        try (var scope = TaskScope.builder()
                 .name("MyTestScope")
                 .executor(sharedExecutor)
                 .build()) {
@@ -60,7 +60,7 @@ public class TaskScopeTest {
 
     @Test
     public void testBuilderGeneratesDefaultName() {
-        try (TaskScope scope = TaskScope.builder()
+        try (var scope = TaskScope.builder()
                 .executor(sharedExecutor)
                 .build()) {
             assertTrue("Default name should start with 'scope_'", scope.toString().startsWith("scope_"));
@@ -70,7 +70,7 @@ public class TaskScopeTest {
     @Test
     public void testBuilderShutsDownOwnedExecutor() {
         ExecutorService ownedExecutor = Executors.newSingleThreadExecutor();
-        try (TaskScope scope = TaskScope.builder()
+        try (var scope = TaskScope.builder()
                 .executor(ownedExecutor, true)
                 .build()) {
             scope.fork(() -> {});
@@ -81,7 +81,7 @@ public class TaskScopeTest {
     @Test
     public void testBuilderDoesNotShutdownUnownedExecutor() {
         ExecutorService externalExecutor = Executors.newSingleThreadExecutor();
-        try (TaskScope scope = TaskScope.builder()
+        try (var scope = TaskScope.builder()
                 .executor(externalExecutor)
                 .build()) {
             scope.fork(() -> {});
@@ -97,7 +97,7 @@ public class TaskScopeTest {
     @Test
     public void testForkRunnableAndCollectAll() throws Exception {
         AtomicInteger counter = new AtomicInteger(0);
-        try (TaskScope scope = TaskScope.builder().executor(sharedExecutor).build()) {
+        try (var scope = TaskScope.builder().executor(sharedExecutor).build()) {
             scope.fork(counter::incrementAndGet);
             scope.fork(counter::incrementAndGet);
             scope.fork(counter::incrementAndGet);
@@ -113,7 +113,7 @@ public class TaskScopeTest {
 
     @Test
     public void testForkCallableAndMapResults() throws Exception {
-        try (TaskScope scope = TaskScope.builder().executor(sharedExecutor).build()) {
+        try (var scope = TaskScope.builder().executor(sharedExecutor).build()) {
             scope.fork(() -> "Alpha");
             scope.fork(() -> "Beta");
 
@@ -131,7 +131,7 @@ public class TaskScopeTest {
 
     @Test
     public void testCompletionsFiltersOutFailures() throws Exception {
-        try (TaskScope scope = TaskScope.builder().executor(sharedExecutor).build()) {
+        try (var scope = TaskScope.builder().executor(sharedExecutor).build()) {
             scope.fork(() -> "SuccessTask");
             scope.fork(() -> {
                 throw new RuntimeException("ExpectedFailure");
@@ -149,7 +149,7 @@ public class TaskScopeTest {
 
     @Test(expected = CompletionException.class)
     public void testJoinThrowsOnFailedTask() throws Exception {
-        try (TaskScope scope = TaskScope.builder().executor(sharedExecutor).build()) {
+        try (var scope = TaskScope.builder().executor(sharedExecutor).build()) {
             scope.fork(() -> {
                 throw new IllegalStateException("Boom");
             });
@@ -162,7 +162,7 @@ public class TaskScopeTest {
         CountDownLatch slowTasksStarted = new CountDownLatch(3);
         CountDownLatch slowTasksInterrupted = new CountDownLatch(3);
 
-        try (TaskScope scope = TaskScope.builder().executor(sharedExecutor).build()) {
+        try (var scope = TaskScope.builder().executor(sharedExecutor).build()) {
             scope.fork(() -> "Fast1");
             scope.fork(() -> "Fast2");
 
@@ -200,7 +200,7 @@ public class TaskScopeTest {
 
     @Test
     public void testResetAllowsScopeReuse() throws Exception {
-        try (TaskScope scope = TaskScope.builder().executor(sharedExecutor).build()) {
+        try (var scope = TaskScope.builder().executor(sharedExecutor).build()) {
             scope.fork(() -> "Batch1-Result");
             List<Object> batch1 = scope.completions()
                     .map(Promise::join)
@@ -225,7 +225,7 @@ public class TaskScopeTest {
 
     @Test
     public void testTakeReturnsNextCompletedPromise() throws Exception {
-        try (TaskScope scope = TaskScope.builder().executor(sharedExecutor).build()) {
+        try (var scope = TaskScope.builder().executor(sharedExecutor).build()) {
             scope.fork(() -> "TakeValue");
 
             Promise<Object> p = scope.take();
@@ -236,7 +236,7 @@ public class TaskScopeTest {
 
     @Test
     public void testTakeWithFilterSkipsNonMatching() throws Exception {
-        try (TaskScope scope = TaskScope.builder().executor(sharedExecutor).build()) {
+        try (var scope = TaskScope.builder().executor(sharedExecutor).build()) {
             scope.fork(() -> {
                 throw new RuntimeException("Fail");
             });
@@ -250,7 +250,7 @@ public class TaskScopeTest {
 
     @Test
     public void testTakeValueReturnsOptional() throws Exception {
-        try (TaskScope scope = TaskScope.builder().executor(sharedExecutor).build()) {
+        try (var scope = TaskScope.builder().executor(sharedExecutor).build()) {
             scope.fork(() -> "OptionalValue");
 
             Optional<Object> val = scope.takeValue();
@@ -262,7 +262,7 @@ public class TaskScopeTest {
 
     @Test
     public void testTakeReturnsNullWhenExhausted() throws Exception {
-        try (TaskScope scope = TaskScope.builder().executor(sharedExecutor).build()) {
+        try (var scope = TaskScope.builder().executor(sharedExecutor).build()) {
             scope.fork(() -> "One");
 
             assertNotNull(scope.take());
@@ -279,7 +279,7 @@ public class TaskScopeTest {
         ContextVar<String> testVar = ContextVar.newInstance("test-var");
         ContextRelay<?> relay = testVar.relay();
 
-        try (TaskScope scope = TaskScope.builder()
+        try (var scope = TaskScope.builder()
                 .executor(sharedExecutor)
                 .contextualizer(relay)
                 .build()) {
@@ -302,12 +302,12 @@ public class TaskScopeTest {
     public void testToBuilderCreatesChildWithInheritedExecutor() throws Exception {
         ExecutorService parentExecutor = Executors.newSingleThreadExecutor();
 
-        try (TaskScope parent = TaskScope.builder()
+        try (var parent = TaskScope.builder()
                 .name("ParentScope")
                 .executor(parentExecutor, true)
                 .build()) {
 
-            try (TaskScope child = parent.toBuilder()
+            try (var child = parent.toBuilder()
                     .name("ChildScope")
                     .build()) {
 
@@ -327,7 +327,7 @@ public class TaskScopeTest {
 
     @Test
     public void testGlobalTimeoutPatternWithTakeWhile() throws Exception {
-        try (TaskScope scope = TaskScope.builder().executor(sharedExecutor).build()) {
+        try (var scope = TaskScope.builder().executor(sharedExecutor).build()) {
 
             Promise<Object> timeoutPromise = scope.fork(() -> {
                 try {
@@ -368,7 +368,7 @@ public class TaskScopeTest {
         CountDownLatch tasksStarted = new CountDownLatch(2);
         CountDownLatch tasksInterrupted = new CountDownLatch(2);
 
-        try (TaskScope scope = TaskScope.builder()
+        try (var scope = TaskScope.builder()
                 .executor(sharedExecutor)
                 .timeout(Duration.ofMillis(500))
                 .build()) {
@@ -394,7 +394,7 @@ public class TaskScopeTest {
 
     @Test
     public void testForkThrowsAfterTimeout() throws Exception {
-        try (TaskScope scope = TaskScope.builder()
+        try (var scope = TaskScope.builder()
                 .executor(sharedExecutor)
                 .timeout(Duration.ofMillis(50))
                 .build()) {
@@ -414,7 +414,7 @@ public class TaskScopeTest {
 
     @Test
     public void testForkRunnableThrowsAfterTimeout() throws Exception {
-        try (TaskScope scope = TaskScope.builder()
+        try (var scope = TaskScope.builder()
                 .executor(sharedExecutor)
                 .timeout(Duration.ofMillis(50))
                 .build()) {
@@ -435,7 +435,7 @@ public class TaskScopeTest {
     public void testCompletionsStillUsableAfterTimeout() throws Exception {
         CountDownLatch taskInterrupted = new CountDownLatch(1);
 
-        try (TaskScope scope = TaskScope.builder()
+        try (var scope = TaskScope.builder()
                 .executor(sharedExecutor)
                 .timeout(Duration.ofMillis(100))
                 .build()) {
@@ -466,7 +466,7 @@ public class TaskScopeTest {
 
     @Test
     public void testSuccessfulTasksCollectedBeforeTimeout() throws Exception {
-        try (TaskScope scope = TaskScope.builder()
+        try (var scope = TaskScope.builder()
                 .executor(sharedExecutor)
                 .timeout(Duration.ofSeconds(5))
                 .build()) {
@@ -489,7 +489,7 @@ public class TaskScopeTest {
     public void testMixedFastAndSlowTasksWithTimeout() throws Exception {
         CountDownLatch slowTaskInterrupted = new CountDownLatch(1);
 
-        try (TaskScope scope = TaskScope.builder()
+        try (var scope = TaskScope.builder()
                 .executor(sharedExecutor)
                 .timeout(Duration.ofMillis(200))
                 .build()) {
@@ -524,7 +524,7 @@ public class TaskScopeTest {
 
     @Test
     public void testTimeoutDoesNotRestartOnReset() throws Exception {
-        try (TaskScope scope = TaskScope.builder()
+        try (var scope = TaskScope.builder()
                 .executor(sharedExecutor)
                 .timeout(Duration.ofMillis(50))
                 .build()) {
@@ -551,7 +551,7 @@ public class TaskScopeTest {
 
     @Test
     public void testResetBeforeTimeoutAllowsContinuedUse() throws Exception {
-        try (TaskScope scope = TaskScope.builder()
+        try (var scope = TaskScope.builder()
                 .executor(sharedExecutor)
                 .timeout(Duration.ofSeconds(5))
                 .build()) {
@@ -580,7 +580,7 @@ public class TaskScopeTest {
     public void testCloseAfterTimeout() throws Exception {
         ExecutorService ownedExecutor = Executors.newSingleThreadExecutor();
 
-        TaskScope scope = TaskScope.builder()
+        var scope = TaskScope.builder()
                 .executor(ownedExecutor, true)
                 .timeout(Duration.ofMillis(50))
                 .build();
@@ -614,7 +614,7 @@ public class TaskScopeTest {
 
     @Test
     public void testBuilderAllowsNullTimeout() {
-        try (TaskScope scope = TaskScope.builder()
+        try (var scope = TaskScope.builder()
                 .executor(sharedExecutor)
                 .timeout(null)
                 .build()) {
@@ -632,7 +632,7 @@ public class TaskScopeTest {
 
     @Test
     public void testIsTimedOutReturnsFalseBeforeTimeout() throws Exception {
-        try (TaskScope scope = TaskScope.builder()
+        try (var scope = TaskScope.builder()
                 .executor(sharedExecutor)
                 .timeout(Duration.ofSeconds(10))
                 .build()) {
@@ -648,7 +648,7 @@ public class TaskScopeTest {
 
     @Test
     public void testIsTimedOutReturnsTrueAfterTimeout() throws Exception {
-        try (TaskScope scope = TaskScope.builder()
+        try (var scope = TaskScope.builder()
                 .executor(sharedExecutor)
                 .timeout(Duration.ofMillis(50))
                 .build()) {
@@ -664,7 +664,7 @@ public class TaskScopeTest {
     @Test
     public void testTimeoutGetterReturnsConfiguredValue() {
         Duration configured = Duration.ofSeconds(5);
-        try (TaskScope scope = TaskScope.builder()
+        try (var scope = TaskScope.builder()
                 .executor(sharedExecutor)
                 .timeout(configured)
                 .build()) {
@@ -675,7 +675,7 @@ public class TaskScopeTest {
 
     @Test
     public void testTimeoutGetterReturnsNullWhenNotConfigured() {
-        try (TaskScope scope = TaskScope.builder()
+        try (var scope = TaskScope.builder()
                 .executor(sharedExecutor)
                 .build()) {
 
@@ -687,7 +687,7 @@ public class TaskScopeTest {
     public void testTakeReturnsCancelledTaskAfterTimeout() throws Exception {
         CountDownLatch taskInterrupted = new CountDownLatch(1);
 
-        try (TaskScope scope = TaskScope.builder()
+        try (var scope = TaskScope.builder()
                 .executor(sharedExecutor)
                 .timeout(Duration.ofMillis(100))
                 .build()) {
@@ -715,7 +715,7 @@ public class TaskScopeTest {
 
     @Test
     public void testTakeReturnsCancelledTaskAndExhaustsQueue() throws Exception {
-        try (TaskScope scope = TaskScope.builder()
+        try (var scope = TaskScope.builder()
                 .executor(sharedExecutor)
                 .timeout(Duration.ofMillis(50))
                 .build()) {
@@ -744,7 +744,7 @@ public class TaskScopeTest {
 
     @Test(expected = IllegalStateException.class)
     public void testTakeValueThrowsOnCancelledTask() throws Exception {
-        try (TaskScope scope = TaskScope.builder()
+        try (var scope = TaskScope.builder()
                 .executor(sharedExecutor)
                 .timeout(Duration.ofMillis(50))
                 .build()) {
@@ -778,7 +778,7 @@ public class TaskScopeTest {
      * @param unit    time unit
      * @throws InterruptedException if interrupted while waiting
      */
-    private void awaitTimedOut(TaskScope scope, long timeout, TimeUnit unit) throws InterruptedException {
+    private void awaitTimedOut(TaskScope<?> scope, long timeout, TimeUnit unit) throws InterruptedException {
         long deadlineNanos = System.nanoTime() + unit.toNanos(timeout);
         while (!scope.isTimedOut()) {
             if (System.nanoTime() > deadlineNanos) {

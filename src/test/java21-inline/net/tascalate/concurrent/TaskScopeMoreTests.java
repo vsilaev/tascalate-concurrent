@@ -82,22 +82,22 @@ public class TaskScopeMoreTests {
 
     @Test(timeout = AWAIT_MILLIS)
     public void defaultBuilderUsesVirtualThreads() {
-        try (TaskScope scope = TaskScope.builder().build()) {
+        try (var scope = TaskScope.builder().build(Boolean.class)) {
             assertTrue(scope.fork(() -> Thread.currentThread().isVirtual()).join());
         }
     }
 
     @Test(timeout = AWAIT_MILLIS)
     public void explicitNameIsUsedForToString() {
-        try (TaskScope scope = TaskScope.builder().name("Aggregation").build()) {
+        try (var scope = TaskScope.builder().name("Aggregation").build()) {
             assertEquals("Aggregation", scope.toString());
         }
     }
 
     @Test(timeout = AWAIT_MILLIS)
     public void generatedNamesAreUniqueAndPrefixed() {
-        try (TaskScope first = TaskScope.builder().build();
-             TaskScope second = TaskScope.builder().build()) {
+        try (var first = TaskScope.builder().build();
+             var second = TaskScope.builder().build()) {
             assertTrue(first.toString().startsWith("scope_"));
             assertTrue(second.toString().startsWith("scope_"));
             assertFalse(first.toString().equals(second.toString()));
@@ -106,9 +106,9 @@ public class TaskScopeMoreTests {
 
     @Test(timeout = AWAIT_MILLIS)
     public void customThreadFactoryIsHonoured() {
-        try (TaskScope scope = TaskScope.builder()
-                                        .threadFactory(Thread.ofPlatform().name("worker-", 0).factory())
-                                        .build()) {
+        try (var scope = TaskScope.builder()
+                                  .threadFactory(Thread.ofPlatform().name("worker-", 0).factory())
+                                  .build(String.class)) {
             String name = scope.fork(() -> Thread.currentThread().getName()).join();
             assertTrue(name, name.startsWith("worker-"));
         }
@@ -117,7 +117,7 @@ public class TaskScopeMoreTests {
     @Test(timeout = AWAIT_MILLIS)
     public void unownedExecutorSurvivesClose() {
         ExecutorService pool = pool(2);
-        TaskScope scope = TaskScope.builder().executor(pool).build();
+        var scope = TaskScope.builder().executor(pool).build();
         scope.fork(() -> "ok").join();
         scope.close();
         assertFalse(pool.isShutdown());
@@ -126,7 +126,7 @@ public class TaskScopeMoreTests {
     @Test(timeout = AWAIT_MILLIS)
     public void ownedExecutorIsShutDownOnClose() {
         ExecutorService pool = pool(2);
-        TaskScope scope = TaskScope.builder().executor(pool, true).build();
+        var scope = TaskScope.builder().executor(pool, true).build();
         scope.fork(() -> "ok").join();
         scope.close();
         assertTrue(pool.isShutdown());
@@ -135,8 +135,8 @@ public class TaskScopeMoreTests {
     @Test(timeout = AWAIT_MILLIS)
     public void toBuilderInheritsExecutorButNotName() {
         ExecutorService pool = pool(2);
-        try (TaskScope parent = TaskScope.builder().name("Parent").executor(pool).build();
-             TaskScope child = parent.toBuilder().build()) {
+        try (var parent = TaskScope.builder().name("Parent").executor(pool).build();
+             var child = parent.toBuilder().build()) {
             assertFalse("Child".equals(child.toString()));
             assertTrue(child.toString().startsWith("scope_"));
             child.fork(() -> "inner").join();
@@ -150,8 +150,8 @@ public class TaskScopeMoreTests {
     public void childScopeNeverOwnsInheritedExecutor() {
         ExecutorService pool = pool(2);
         // Parent owns the pool, child must still not shut it down
-        TaskScope parent = TaskScope.builder().executor(pool, true).build();
-        TaskScope child = parent.toBuilder().build();
+        var parent = TaskScope.builder().executor(pool, true).build();
+        var child = parent.toBuilder().build();
         child.fork(() -> "inner").join();
         child.close();
         assertFalse(pool.isShutdown());
@@ -170,9 +170,9 @@ public class TaskScopeMoreTests {
 
     @Test(timeout = AWAIT_MILLIS)
     public void timeoutOverloadsAreEquivalent() {
-        try (TaskScope a = TaskScope.builder().timeout(1_500).build();
-             TaskScope b = TaskScope.builder().timeout(1_500, TimeUnit.MILLISECONDS).build();
-             TaskScope c = TaskScope.builder().timeout(Duration.ofMillis(1_500)).build()) {
+        try (var a = TaskScope.builder().timeout(1_500).build();
+             var b = TaskScope.builder().timeout(1_500, TimeUnit.MILLISECONDS).build();
+             var c = TaskScope.builder().timeout(Duration.ofMillis(1_500)).build()) {
             assertEquals(Duration.ofMillis(1_500), a.timeout());
             assertEquals(a.timeout(), b.timeout());
             assertEquals(a.timeout(), c.timeout());
@@ -188,7 +188,7 @@ public class TaskScopeMoreTests {
 
     @Test(timeout = AWAIT_MILLIS)
     public void nullTimeoutClearsConfiguration() {
-        try (TaskScope scope = TaskScope.builder().timeout(1_000).timeout((Duration) null).build()) {
+        try (var scope = TaskScope.builder().timeout(1_000).timeout((Duration) null).build()) {
             assertNull(scope.timeout());
             assertFalse(scope.isTimedOut());
         }
@@ -200,7 +200,7 @@ public class TaskScopeMoreTests {
 
     @Test(timeout = AWAIT_MILLIS)
     public void forkCallableReturnsValue() {
-        try (TaskScope scope = TaskScope.builder().build()) {
+        try (var scope = TaskScope.builder().build()) {
             assertEquals("value", scope.fork(() -> "value").join());
         }
     }
@@ -208,8 +208,8 @@ public class TaskScopeMoreTests {
     @Test(timeout = AWAIT_MILLIS)
     public void forkRunnableCompletesWithNull() {
         AtomicBoolean ran = new AtomicBoolean();
-        try (TaskScope scope = TaskScope.builder().build()) {
-            Promise<Void> promise = scope.fork(() -> ran.set(true));
+        try (var scope = TaskScope.builder().build()) {
+            var promise = scope.fork(() -> ran.set(true));
             assertNull(promise.join());
             assertTrue(ran.get());
         }
@@ -217,8 +217,8 @@ public class TaskScopeMoreTests {
 
     @Test(timeout = AWAIT_MILLIS)
     public void forkPropagatesCheckedException() {
-        try (TaskScope scope = TaskScope.builder().build()) {
-            Promise<String> failing = scope.fork(() -> { throw new IOException("boom"); });
+        try (var scope = TaskScope.builder().build()) {
+            var failing = scope.fork(() -> { throw new IOException("boom"); });
             awaitTrue("task must fail", () -> failing.isIn(Promise.State.FAILED));
             Throwable cause = failing.exceptionNow();
             assertTrue(String.valueOf(cause), cause instanceof IOException);
@@ -228,7 +228,7 @@ public class TaskScopeMoreTests {
 
     @Test(timeout = AWAIT_MILLIS)
     public void forkFromForeignThreadIsRejected() {
-        try (TaskScope scope = TaskScope.builder().build()) {
+        try (var scope = TaskScope.builder().build()) {
             Throwable error = onOtherThread(() -> scope.fork(() -> "x"));
             assertTrue(String.valueOf(error), error instanceof IllegalStateException);
         }
@@ -238,7 +238,7 @@ public class TaskScopeMoreTests {
     public void rejectedSubmissionDoesNotLeakLiveCounter() {
         ExecutorService pool = pool(1);
         pool.shutdownNow();
-        try (TaskScope scope = TaskScope.builder().executor(pool).build()) {
+        try (var scope = TaskScope.builder().executor(pool).build()) {
             assertThrows(RejectedExecutionException.class, () -> scope.fork(() -> "x"));
             assertTrue("failed submission must release its slot", scope.isIdle());
             scope.reset();
@@ -253,7 +253,7 @@ public class TaskScopeMoreTests {
     @Test(timeout = AWAIT_MILLIS)
     public void completionsArriveInCompletionOrderNotForkOrder() {
         CountDownLatch gate = new CountDownLatch(1);
-        try (TaskScope scope = TaskScope.builder().build()) {
+        try (var scope = TaskScope.builder().build()) {
             scope.fork(() -> { gate.await(); return "slow"; });
             scope.fork(() -> "fast");
 
@@ -267,7 +267,7 @@ public class TaskScopeMoreTests {
 
     @Test(timeout = AWAIT_MILLIS)
     public void successFilterSkipsFailures() {
-        try (TaskScope scope = TaskScope.builder().build()) {
+        try (var scope = TaskScope.builder().build()) {
             for (int i = 0; i < 6; i++) {
                 final int id = i;
                 scope.fork(() -> {
@@ -290,7 +290,7 @@ public class TaskScopeMoreTests {
     public void limitShortCircuitsAndCloseCancelsTheRest() {
         CountDownLatch started = new CountDownLatch(4);
         AtomicInteger interrupted = new AtomicInteger();
-        TaskScope scope = TaskScope.builder().build();
+        var scope = TaskScope.builder().build();
         try {
             scope.fork(() -> "winner");
             for (int i = 0; i < 4; i++) {
@@ -319,7 +319,7 @@ public class TaskScopeMoreTests {
 
     @Test(timeout = AWAIT_MILLIS)
     public void findFirstEmulatesAny() {
-        try (TaskScope scope = TaskScope.builder().build()) {
+        try (var scope = TaskScope.builder().build()) {
             scope.fork(() -> { throw new IOException("down"); });
             scope.fork(() -> "up");
             Optional<Object> any = scope.completions()
@@ -332,7 +332,7 @@ public class TaskScopeMoreTests {
 
     @Test(timeout = AWAIT_MILLIS)
     public void limitEmulatesQuorum() {
-        try (TaskScope scope = TaskScope.builder().build()) {
+        try (var scope = TaskScope.builder().build()) {
             for (int i = 0; i < 8; i++) {
                 final int id = i;
                 scope.fork(() -> {
@@ -353,7 +353,7 @@ public class TaskScopeMoreTests {
 
     @Test(timeout = AWAIT_MILLIS)
     public void unfilteredJoinFailsFast() {
-        TaskScope scope = TaskScope.builder().build();
+        var scope = TaskScope.builder().build();
         try {
             scope.fork(() -> { throw new IOException("shard down"); });
             scope.completions().map(Promise::join).collect(Collectors.toList());
@@ -371,7 +371,7 @@ public class TaskScopeMoreTests {
     public void takeWhileImplementsGlobalBatchTimeout() {
         CountDownLatch quickDone = new CountDownLatch(2);
         CountDownLatch never = new CountDownLatch(1);
-        try (TaskScope scope = TaskScope.builder().build()) {
+        try (var scope = TaskScope.builder().build()) {
             Promise<Object> timeoutTask = scope.fork(() -> {
                 quickDone.await();
                 Thread.sleep(50);
@@ -395,7 +395,7 @@ public class TaskScopeMoreTests {
 
     @Test(timeout = AWAIT_MILLIS)
     public void partitioningSuccessesAndFailures() {
-        try (TaskScope scope = TaskScope.builder().build()) {
+        try (var scope = TaskScope.builder().build()) {
             for (int i = 0; i < 4; i++) {
                 final int id = i;
                 scope.fork(() -> {
@@ -416,7 +416,7 @@ public class TaskScopeMoreTests {
 
     @Test(timeout = AWAIT_MILLIS)
     public void streamIteratorThrowsNoSuchElementWhenExhausted() {
-        try (TaskScope scope = TaskScope.builder().build()) {
+        try (var scope = TaskScope.builder().build()) {
             scope.fork(() -> "only");
             Iterator<Promise<Object>> it = scope.completions().iterator();
             assertTrue(it.hasNext());
@@ -428,7 +428,7 @@ public class TaskScopeMoreTests {
 
     @Test(timeout = AWAIT_MILLIS)
     public void spliteratorDoesNotAdvanceWhenExhausted() {
-        try (TaskScope scope = TaskScope.builder().build()) {
+        try (var scope = TaskScope.builder().build()) {
             scope.fork(() -> "only");
             Spliterator<Promise<Object>> spliterator = scope.completions().spliterator();
             assertTrue(spliterator.tryAdvance(p -> assertEquals("only", p.join())));
@@ -437,7 +437,7 @@ public class TaskScopeMoreTests {
     }
 //    @Test(timeout = AWAIT_MILLIS)
 //    public void nextFromForeignThreadIsRejectedButHasNextIsNot() {
-//        try (TaskScope scope = TaskScope.builder().build()) {
+//        try (var scope = TaskScope.builder().build()) {
 //            scope.fork(() -> "value").join();
 //            assertTrue(onOtherThread(() -> scope.completions().hasNext()));
 //            Throwable error = onOtherThread(() -> scope.completions().iterator().next());
@@ -447,7 +447,7 @@ public class TaskScopeMoreTests {
     
     @Test(timeout = AWAIT_MILLIS)
     public void streamConsumptionFromForeignThreadIsRejected() {
-        try (TaskScope scope = TaskScope.builder().build()) {
+        try (var scope = TaskScope.builder().build()) {
             scope.fork(() -> "value").join();
             Throwable onHasNext = onOtherThread(() -> scope.completions().iterator().hasNext());
             assertTrue(String.valueOf(onHasNext), onHasNext instanceof IllegalStateException);
@@ -462,7 +462,7 @@ public class TaskScopeMoreTests {
 
     @Test(timeout = AWAIT_MILLIS)
     public void takeReturnsNullWhenExhausted() throws Exception {
-        try (TaskScope scope = TaskScope.builder().build()) {
+        try (var scope = TaskScope.builder().build()) {
             scope.fork(() -> "one");
             assertNotNull(scope.take());
             assertNull(scope.take());
@@ -471,7 +471,7 @@ public class TaskScopeMoreTests {
 
     @Test(timeout = AWAIT_MILLIS)
     public void takeWithFilterSkipsNonMatching() throws Exception {
-        try (TaskScope scope = TaskScope.builder().build()) {
+        try (var scope = TaskScope.builder().build()) {
             scope.fork(() -> { throw new IOException("nope"); });
             scope.fork(() -> "yes");
             Promise<Object> matched = scope.take(Promise.State.SUCCESS);
@@ -481,7 +481,7 @@ public class TaskScopeMoreTests {
 
     @Test(timeout = AWAIT_MILLIS)
     public void takeValueWrapsResultInOptional() throws Exception {
-        try (TaskScope scope = TaskScope.builder().build()) {
+        try (var scope = TaskScope.builder().build()) {
             scope.fork(() -> "value");
             assertEquals(Optional.of("value"), scope.takeValue());
             assertNull(scope.takeValue());
@@ -490,7 +490,7 @@ public class TaskScopeMoreTests {
 
     @Test(timeout = AWAIT_MILLIS)
     public void takeValueOfNullResultIsEmptyOptional() throws Exception {
-        try (TaskScope scope = TaskScope.builder().build()) {
+        try (var scope = TaskScope.builder().build()) {
             scope.fork(() -> null);
             assertEquals(Optional.empty(), scope.takeValue());
         }
@@ -498,7 +498,7 @@ public class TaskScopeMoreTests {
 
     @Test(timeout = AWAIT_MILLIS)
     public void takeValueWithSuccessFilterSkipsFailures() throws Exception {
-        try (TaskScope scope = TaskScope.builder().build()) {
+        try (var scope = TaskScope.builder().build()) {
             scope.fork(() -> { throw new IOException("bad"); });
             scope.fork(() -> "good");
             assertEquals(Optional.of("good"), scope.takeValue(Promise.State.SUCCESS));
@@ -507,7 +507,7 @@ public class TaskScopeMoreTests {
 
     @Test(timeout = AWAIT_MILLIS)
     public void takeValueOfFailedPromiseThrows() {
-        try (TaskScope scope = TaskScope.builder().build()) {
+        try (var scope = TaskScope.builder().build()) {
             scope.fork(() -> { throw new IOException("bad"); });
             try {
                 scope.takeValue();
@@ -527,8 +527,8 @@ public class TaskScopeMoreTests {
         CountDownLatch release = new CountDownLatch(1);
         pool.execute(() -> { occupy.countDown(); await(release); });
         await(occupy);
-        try (TaskScope scope = TaskScope.builder().executor(pool).build()) {
-            Promise<String> queued = scope.fork(() -> "never");
+        try (var scope = TaskScope.builder().executor(pool).build()) {
+            var queued = scope.fork(() -> "never");
             assertTrue(queued.cancel(true));
             release.countDown();
             try {
@@ -542,7 +542,7 @@ public class TaskScopeMoreTests {
 
     @Test(timeout = AWAIT_MILLIS)
     public void takeFromForeignThreadIsRejected() {
-        try (TaskScope scope = TaskScope.builder().build()) {
+        try (var scope = TaskScope.builder().build()) {
             scope.fork(() -> "value").join();
             Throwable error = onOtherThread(scope::take);
             assertTrue(String.valueOf(error), error instanceof IllegalStateException);
@@ -555,7 +555,7 @@ public class TaskScopeMoreTests {
 
     @Test(timeout = AWAIT_MILLIS)
     public void resetAllowsReuseAcrossBatches() {
-        try (TaskScope scope = TaskScope.builder().build()) {
+        try (TaskScope<Object> scope = TaskScope.builder().build()) {
             for (int batch = 0; batch < 3; batch++) {
                 final int id = batch;
                 scope.fork(() -> "batch-" + id);
@@ -578,7 +578,7 @@ public class TaskScopeMoreTests {
         await(occupy);
 
         AtomicBoolean ran = new AtomicBoolean();
-        try (TaskScope scope = TaskScope.builder().executor(pool).build()) {
+        try (var scope = TaskScope.builder().executor(pool).build()) {
             scope.fork(() -> { ran.set(true); return "late"; });
             scope.reset();
             release.countDown();
@@ -593,7 +593,7 @@ public class TaskScopeMoreTests {
     public void resetWaitsForRunningTaskToLeaveUserCode() {
         CountDownLatch started = new CountDownLatch(1);
         AtomicBoolean leftUserCode = new AtomicBoolean();
-        try (TaskScope scope = TaskScope.builder().build()) {
+        try (var scope = TaskScope.builder().build()) {
             scope.fork(() -> {
                 started.countDown();
                 try {
@@ -618,7 +618,7 @@ public class TaskScopeMoreTests {
         AtomicBoolean stop = new AtomicBoolean();
         CountDownLatch started = new CountDownLatch(1);
         CountDownLatch left = new CountDownLatch(1);
-        try (TaskScope scope = TaskScope.builder().build()) {
+        try (var scope = TaskScope.builder().build()) {
             scope.fork(stubborn(stop, started, left));
             await(started);
             scope.reset(Duration.ZERO);
@@ -635,7 +635,7 @@ public class TaskScopeMoreTests {
         AtomicBoolean stop = new AtomicBoolean();
         CountDownLatch started = new CountDownLatch(1);
         CountDownLatch left = new CountDownLatch(1);
-        try (TaskScope scope = TaskScope.builder().build()) {
+        try (var scope = TaskScope.builder().build()) {
             scope.fork(stubborn(stop, started, left));
             await(started);
             long begin = System.nanoTime();
@@ -654,7 +654,7 @@ public class TaskScopeMoreTests {
     public void resetIgnoresInterruptAndRestoresStatus() {
         CountDownLatch started = new CountDownLatch(1);
         AtomicBoolean left = new AtomicBoolean();
-        try (TaskScope scope = TaskScope.builder().build()) {
+        try (var scope = TaskScope.builder().build()) {
             scope.fork(() -> {
                 started.countDown();
                 sleepUninterruptibly(200);
@@ -671,7 +671,7 @@ public class TaskScopeMoreTests {
 
     @Test(timeout = AWAIT_MILLIS)
     public void negativeAwaitTerminationIsRejected() {
-        try (TaskScope scope = TaskScope.builder().build()) {
+        try (var scope = TaskScope.builder().build()) {
             assertThrows(IllegalArgumentException.class, () -> scope.reset(Duration.ofMillis(-1)));
             assertThrows(IllegalArgumentException.class, () -> scope.close(Duration.ofMillis(-1)));
         }
@@ -679,7 +679,7 @@ public class TaskScopeMoreTests {
 
     @Test(timeout = AWAIT_MILLIS)
     public void resetFromForeignThreadIsRejected() {
-        try (TaskScope scope = TaskScope.builder().build()) {
+        try (var scope = TaskScope.builder().build()) {
             Throwable error = onOtherThread(() -> { scope.reset(); return null; });
             assertTrue(String.valueOf(error), error instanceof IllegalStateException);
         }
@@ -687,7 +687,7 @@ public class TaskScopeMoreTests {
 
     @Test(timeout = AWAIT_MILLIS)
     public void closeFromForeignThreadIsRejected() {
-        TaskScope scope = TaskScope.builder().build();
+        var scope = TaskScope.builder().build();
         try {
             Throwable error = onOtherThread(() -> { scope.close(); return null; });
             assertTrue(String.valueOf(error), error instanceof IllegalStateException);
@@ -698,7 +698,7 @@ public class TaskScopeMoreTests {
 
     @Test(timeout = AWAIT_MILLIS)
     public void closeIsIdempotent() {
-        TaskScope scope = TaskScope.builder().build();
+        var scope = TaskScope.builder().build();
         scope.fork(() -> "value").join();
         scope.close();
         scope.close();
@@ -710,7 +710,7 @@ public class TaskScopeMoreTests {
         AtomicBoolean stop = new AtomicBoolean();
         CountDownLatch started = new CountDownLatch(1);
         CountDownLatch left = new CountDownLatch(1);
-        TaskScope scope = TaskScope.builder().build();
+        var scope = TaskScope.builder().build();
         scope.fork(stubborn(stop, started, left));
         await(started);
         scope.close(Duration.ofMillis(100));
@@ -724,7 +724,7 @@ public class TaskScopeMoreTests {
     public void isIdleReflectsExecutionLifecycle() {
         CountDownLatch started = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        try (TaskScope scope = TaskScope.builder().build()) {
+        try (var scope = TaskScope.builder().build()) {
             assertTrue(scope.isIdle());
             Promise<String> task = scope.fork(() -> { started.countDown(); release.await(); return "done"; });
             await(started);
@@ -748,7 +748,7 @@ public class TaskScopeMoreTests {
         await(occupy);
 
         AtomicBoolean ran = new AtomicBoolean();
-        try (TaskScope scope = TaskScope.builder().executor(pool).build()) {
+        try (var scope = TaskScope.builder().executor(pool).build()) {
             Promise<String> queued = scope.fork(() -> { ran.set(true); return "late"; });
             assertTrue(queued.cancel(true));
             release.countDown();
@@ -772,7 +772,7 @@ public class TaskScopeMoreTests {
         AtomicBoolean stop = new AtomicBoolean();
         CountDownLatch started = new CountDownLatch(1);
         CountDownLatch left = new CountDownLatch(1);
-        try (TaskScope scope = TaskScope.builder().executor(pool).build()) {
+        try (var scope = TaskScope.builder().executor(pool).build()) {
             scope.fork(stubborn(stop, started, left));
             await(started);
             scope.reset(Duration.ofMillis(50));
@@ -801,7 +801,7 @@ public class TaskScopeMoreTests {
         AtomicBoolean stop = new AtomicBoolean();
         CountDownLatch started = new CountDownLatch(1);
         CountDownLatch left = new CountDownLatch(1);
-        try (TaskScope scope = TaskScope.builder().executor(pool).build()) {
+        try (var scope = TaskScope.builder().executor(pool).build()) {
             scope.fork(stubborn(stop, started, left));
             await(started);
             scope.reset(Duration.ofMillis(50));
@@ -825,7 +825,7 @@ public class TaskScopeMoreTests {
     @Test(timeout = AWAIT_MILLIS)
     public void scopeTimeoutCancelsRunningTasksAndKeepsCompletionsUsable() {
         CountDownLatch started = new CountDownLatch(1);
-        try (TaskScope scope = TaskScope.builder().timeout(150).build()) {
+        try (var scope = TaskScope.builder().timeout(150).build()) {
             Promise<String> task = scope.fork(() -> {
                 started.countDown();
                 Thread.sleep(30_000);
@@ -843,7 +843,7 @@ public class TaskScopeMoreTests {
 
     @Test(timeout = AWAIT_MILLIS)
     public void forkAfterTimeoutThrowsCompletionExceptionWithTimeoutCause() {
-        try (TaskScope scope = TaskScope.builder().timeout(50).build()) {
+        try (var scope = TaskScope.builder().timeout(50).build()) {
             awaitTrue("scope must time out", scope::isTimedOut);
             try {
                 scope.fork(() -> "too late");
@@ -856,7 +856,7 @@ public class TaskScopeMoreTests {
 
     @Test(timeout = AWAIT_MILLIS)
     public void resetDoesNotClearFiredTimeout() {
-        try (TaskScope scope = TaskScope.builder().timeout(50).build()) {
+        try (var scope = TaskScope.builder().timeout(50).build()) {
             awaitTrue("scope must time out", scope::isTimedOut);
             scope.reset();
             assertTrue(scope.isTimedOut());
@@ -866,7 +866,7 @@ public class TaskScopeMoreTests {
 
     @Test(timeout = AWAIT_MILLIS)
     public void closeCancelsPendingScopeTimeout() {
-        TaskScope scope = TaskScope.builder().timeout(100).build();
+        var scope = TaskScope.builder().timeout(100).build();
         scope.close();
         sleepUninterruptibly(250);
         assertFalse("closed scope must not time out", scope.isTimedOut());
@@ -874,7 +874,7 @@ public class TaskScopeMoreTests {
 
     @Test(timeout = AWAIT_MILLIS)
     public void perForkTimeoutCancelsOnlyThatTask() {
-        try (TaskScope scope = TaskScope.builder().build()) {
+        try (var scope = TaskScope.builder().build()) {
             Promise<String> slow = scope.fork(() -> { Thread.sleep(30_000); return "slow"; });
             slow.orTimeout(Duration.ofMillis(100), true);
             scope.fork(() -> "fast");
@@ -890,8 +890,8 @@ public class TaskScopeMoreTests {
 
     @Test(timeout = AWAIT_MILLIS)
     public void timeoutIsNotInheritedByChildScope() {
-        try (TaskScope parent = TaskScope.builder().timeout(5_000).build();
-             TaskScope child = parent.toBuilder().build()) {
+        try (var parent = TaskScope.builder().timeout(5_000).build();
+             var child = parent.toBuilder().build()) {
             assertNotNull(parent.timeout());
             assertNull(child.timeout());
         }
@@ -905,7 +905,7 @@ public class TaskScopeMoreTests {
     public void contextRelayPropagatesToCallable() {
         ContextVar<String> var = ContextVar.newInstance("test-callable");
         var.bind("ctx").run(() -> {
-            try (TaskScope scope = TaskScope.builder().contextualizer(var.relay()).build()) {
+            try (var scope = TaskScope.builder().contextualizer(var.relay()).build()) {
                 assertEquals("ctx", scope.fork(var::get).join());
                 assertNotNull(scope.contextualizer());
             }
@@ -917,7 +917,7 @@ public class TaskScopeMoreTests {
         ContextVar<String> var = ContextVar.newInstance("test-runnable");
         AtomicReference<String> seen = new AtomicReference<>();
         var.bind("ctx").run(() -> {
-            try (TaskScope scope = TaskScope.builder().contextualizer(var.relay()).build()) {
+            try (var scope = TaskScope.builder().contextualizer(var.relay()).build()) {
                 scope.fork(() -> seen.set(var.get())).join();
                 assertEquals("ctx", seen.get());
             }
@@ -928,8 +928,8 @@ public class TaskScopeMoreTests {
     public void childScopeInheritsContextRelay() {
         ContextVar<String> var = ContextVar.newInstance("test-nested");
         var.bind("ctx").run(() -> {
-            try (TaskScope parent = TaskScope.builder().contextualizer(var.relay()).build();
-                 TaskScope child = parent.toBuilder().build()) {
+            try (var parent = TaskScope.builder().contextualizer(var.relay()).build();
+                 var child = parent.toBuilder().build()) {
                 assertNotNull(child.contextualizer());
                 assertEquals("ctx", child.fork(var::get).join());
             }
@@ -942,9 +942,9 @@ public class TaskScopeMoreTests {
 
     @Test(timeout = AWAIT_MILLIS)
     public void nestedScopeIsOwnedByTheForkedWorkerThread() {
-        try (TaskScope parent = TaskScope.builder().build()) {
+        try (var parent = TaskScope.builder().build()) {
             Promise<String> job = parent.fork(() -> {
-                try (TaskScope child = parent.toBuilder().name("Child").build()) {
+                try (var child = parent.toBuilder().name("Child").build()) {
                     for (int i = 0; i < 3; i++) {
                         final int id = i;
                         child.fork(() -> "d" + id);
@@ -966,10 +966,10 @@ public class TaskScopeMoreTests {
         ExecutorService pool = pool(4);
         CountDownLatch started = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        try (TaskScope parent = TaskScope.builder().executor(pool).build()) {
+        try (var parent = TaskScope.builder().executor(pool).build()) {
             Promise<String> parentTask = parent.fork(() -> { started.countDown(); release.await(); return "parent"; });
             await(started);
-            TaskScope child = parent.toBuilder().build();
+            var child = parent.toBuilder().build();
             child.fork(() -> "child").join();
             child.close();
             assertFalse(parentTask.isDone());
@@ -986,7 +986,7 @@ public class TaskScopeMoreTests {
     @Test(timeout = 30_000)
     public void repeatedForkCancelResetKeepsCounterConsistent() {
         ExecutorService pool = pool(4);
-        try (TaskScope scope = TaskScope.builder().executor(pool).build()) {
+        try (var scope = TaskScope.builder().executor(pool).build()) {
             for (int round = 0; round < 20; round++) {
                 List<Promise<Integer>> forked = new ArrayList<>();
                 for (int i = 0; i < 50; i++) {
@@ -1015,7 +1015,7 @@ public class TaskScopeMoreTests {
     }
 
     /** A task that deliberately ignores interrupts until {@code stop} is set. */
-    private static Callable<Void> stubborn(AtomicBoolean stop, CountDownLatch started, CountDownLatch left) {
+    private static Callable<Object> stubborn(AtomicBoolean stop, CountDownLatch started, CountDownLatch left) {
         return () -> {
             started.countDown();
             try {
