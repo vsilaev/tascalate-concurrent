@@ -2542,7 +2542,7 @@ The Tascalate Concurrent `TaskScope` provides a superior, **declarative alternat
 
 ## The Core Concept: Lazy Streams and State Predicates
 
-Because `TaskScope.completions()` returns a lazy `Stream<Promise<Object>>` that yields tasks exactly as they finish, you can use standard stream operations to implement _any_ combinator logic.
+Because `TaskScope.completions()` returns a lazy `Stream<Promise<T>>` that yields tasks exactly as they finish, you can use standard stream operations to implement _any_ combinator logic.
 
 Furthermore, because the `Promise.State` enum constants (`SUCCESS`, `FAILED`, `CANCELLED`, `RUNNING`) implement `java.util.function.Predicate<Promise<?>>`, you can use them directly in `.filter()` for highly expressive, readable code:
 ```java
@@ -2562,7 +2562,7 @@ When a short-circuiting operation like `limit()` is satisfied, the stream pipeli
 ### 1. Default Configuration (Virtual Threads)
 The simplest way to create a scope is to use the default builder. It automatically provisions a virtual-thread-per-task executor, which it **owns** and will shut down when the scope closes.
 ```java
-try (TaskScope scope = TaskScope.builder().build()) {
+try (TaskScope<Object> scope = TaskScope.builder().build()) {
     // Tasks forked here will run on virtual threads
 }
 ```
@@ -2571,10 +2571,11 @@ try (TaskScope scope = TaskScope.builder().build()) {
 You can provide a custom `ThreadFactory` (e.g., to set thread names, priorities, or daemon status). When a thread factory is provided, the scope **owns** the resulting executor and will shut it down upon closing.
 ```java
 ThreadFactory factory = Thread.ofPlatform().name("worker-", 0).factory();
-try (TaskScope scope = TaskScope.builder()
-        .name("DataAggregationScope") // Optional: useful for debugging/logging
-        .threadFactory(factory)
-        .build()) {
+try (TaskScope<Object> scope =
+     TaskScope.builder()
+              .name("DataAggregationScope") // Optional: useful for debugging/logging
+              .threadFactory(factory)
+              .build()) {
     // ...
 }
 ```
@@ -2583,9 +2584,10 @@ try (TaskScope scope = TaskScope.builder()
 If you want to run tasks on an existing, shared thread pool, you can pass an `ExecutorService`. By default, the scope does **not** own this executor and will **not** shut it down when the scope closes. This is the safest default for shared resources.
 ```java
 ExecutorService sharedPool = Executors.newFixedThreadPool(10);
-try (TaskScope scope = TaskScope.builder()
-        .executor(sharedPool) // Unowned by default
-        .build()) {
+try (TaskScope<Object> scope =
+     TaskScope.builder()
+              .executor(sharedPool) // Unowned by default
+              .build()) {
     // ...
 }
 // sharedPool remains active after the scope closes
@@ -2594,9 +2596,10 @@ try (TaskScope scope = TaskScope.builder()
 
 If you dynamically create an executor specifically for this scope and want the scope to manage its lifecycle, you can explicitly declare ownership.
 ```java
-try (TaskScope scope = TaskScope.builder()
-        .executor(Executors.newCachedThreadPool(), true) // true = owned
-        .build()) {
+try (TaskScope<Object> scope =
+     TaskScope.builder()
+              .executor(Executors.newCachedThreadPool(), true) // true = owned
+              .build()) {
     // The cached thread pool will be shut down when the scope closes
 }
 ```
@@ -2605,11 +2608,12 @@ try (TaskScope scope = TaskScope.builder()
 In modern applications, contextual data (like trace IDs, security principals, or tenant IDs) must flow across asynchronous boundaries. You can attach a `ContextRelay` to the scope. Every task forked within this scope will automatically have the context snapshot applied before execution and cleared afterward.
 ```java
 ContextRelay<Object> traceRelay = TRACE_ID.relay();
-try  (TaskScope scope = TaskScope.builder()
-                                 .executor(sharedPool)
-                                 // Automatically propagates context to forked tasks
-                                 .contextualizer(traceRelay)
-                                 .build())  {
+try  (TaskScope<Object> scope = T
+      askScope.builder()
+              .executor(sharedPool)
+              // Automatically propagates context to forked tasks
+              .contextualizer(traceRelay)
+              .build())  {
     // ...
 }
 ```
@@ -2624,17 +2628,18 @@ The key to this pattern is that **short-circuiting stream operations** (like `fi
 
 **Goal:** Query multiple redundant services and return the first one that succeeds. Ignore failures.
 ```java
-try (TaskScope scope = TaskScope.builder().build()) {
+try (TaskScope<String> scope = TaskScope.builder().build()) {
     // Fork M tasks dynamically
     for (String url : redundantUrls) {
         scope.fork(() -> fetchFromUrl(url));
     }
     
     // Emulates Promises.any: get the first successful result
-    Optional<Object> result = scope.completions()
-        .filter(Promise.State.SUCCESS) // Skips FAILED or CANCELLED promises
-        .map(Promise::join)            // Safe to join, already filtered for SUCCESS
-        .findFirst();                  // Short-circuits the stream immediately
+    Optional<String> result =
+    scope.completions()
+         .filter(Promise.State.SUCCESS) // Skips FAILED or CANCELLED promises
+         .map(Promise::join)            // Safe to join, already filtered for SUCCESS
+         .findFirst();                  // Short-circuits the stream immediately
         
     // try-with-resources automatically cancels remaining uncompleted tasks here
 }
@@ -2643,7 +2648,7 @@ try (TaskScope scope = TaskScope.builder().build()) {
 
 **Goal:** Execute M independent tasks. If any task fails, abort immediately and cancel the rest.
 ```java
-try (TaskScope scope = TaskScope.builder().build()) {
+try (var scope = TaskScope.builder().build(String.class)) {
     for (Item item : items) {
         scope.fork(() -> processItem(item));
     }
@@ -2651,7 +2656,7 @@ try (TaskScope scope = TaskScope.builder().build()) {
     // Emulates Promises.all (with cancelRemaining=true)
     // If any task fails, join() throws CompletionException, aborting the stream.
     // The exception propagates, and try-with-resources cancels the remaining tasks.
-    List<Object> results = scope.completions()
+    List<String> results = scope.completions()
         .map(Promise::join) 
         .toList(); // JDK 16+ Stream API
 }
@@ -2661,7 +2666,7 @@ _Note: If you want a **tolerant**  `all` that simply ignores failures and collec
 ## 3. `atLeast(N)`: Quorum / N out of M
 **Goal:** You need at least `N` successful responses from a cluster of `M` nodes. Tolerate failures, but stop as soon as the quorum is reached.
 ```java
-try (TaskScope scope = TaskScope.builder().build()) {
+try (TaskScope<Heartbeat> scope = TaskScope.builder().build()) {
     for (Node node : clusterNodes) {
         scope.fork(() -> getHeartbeat(node));
     }
@@ -2669,11 +2674,12 @@ try (TaskScope scope = TaskScope.builder().build()) {
     int requiredQuorum = 5;
     
     // Emulates Promises.atLeast(N)
-    List<Object> quorumResults = scope.completions()
-        .filter(Promise.State.SUCCESS)
-        .map(Promise::join)
-        .limit(requiredQuorum) // Short-circuits after N successes!
-        .toList();
+    List<Heartbeat> quorumResults =
+    scope.completions()
+         .filter(Promise.State.SUCCESS)
+         .map(Promise::join)
+         .limit(requiredQuorum) // Short-circuits after N successes!
+         .toList();
         
     if (quorumResults.size() < requiredQuorum) {
         throw new IllegalStateException("Failed to reach quorum of " + requiredQuorum);
@@ -2684,7 +2690,7 @@ try (TaskScope scope = TaskScope.builder().build()) {
 
 Sometimes you need to stop processing based on an accumulated state rather than a fixed count. Because the stream is lazy, you can use `takeWhile` combined with a thread-safe accumulator (like `AtomicInteger`) to halt execution the moment a threshold is met.
 ```java
-try (TaskScope scope = TaskScope.builder().build()) {
+try (var scope = TaskScope.builder().build(Integer.class)) {
     // Fork tasks that return Integer values
     for (int i = 1; i <= 20; i++) {
         int taskId = i;
@@ -2700,7 +2706,7 @@ try (TaskScope scope = TaskScope.builder().build()) {
     
     // Collect results until the running sum reaches or exceeds the target
     List<Integer> results = scope.completions()
-        .map(p -> (Integer) p.join())
+        .map(Promise::join)
         .takeWhile(v -> {
             int newSum = runningSum.addAndGet(v);
             System.out.println("Collected " + v + ", running sum: " + newSum);
@@ -2725,7 +2731,7 @@ The Stream API gives you elegant ways to handle this, depending on whether you w
 
 If you want to collect the first `N` successful results and simply ignore any tasks that fail, filter them out _before_ calling `join()`.
 ```java
-try (TaskScope scope = TaskScope.builder().build()) {
+try (TaskScope<String> scope = TaskScope.builder().build()) {
     // Fork 10 tasks dynamically
     for (int i = 0; i < 10; i++) {
         int taskId = i;
@@ -2736,11 +2742,12 @@ try (TaskScope scope = TaskScope.builder().build()) {
     }
     
     // Collect up to 4 successes, ignoring failures
-    List<String> results = scope.completions()
-        .filter(Promise.State.SUCCESS) // Skips FAILED or CANCELLED promises
-        .map(Promise::join)            // Safe to join: we already filtered for SUCCESS
-        .limit(4)                      // Short-circuits: stops consuming the stream after 4 items
-        .toList();                     // JDK 16+ Stream API
+    List<String> results =
+    scope.completions()
+         .filter(Promise.State.SUCCESS) // Skips FAILED or CANCELLED promises
+         .map(Promise::join)            // Safe to join: we already filtered for SUCCESS
+         .limit(4)                      // Short-circuits: stops consuming the stream after 4 items
+         .toList();                     // JDK 16+ Stream API
         
     System.out.println("Collected " + results.size() + " successful results.");
 } // try-with-resources automatically cancels any remaining running tasks here
@@ -2749,16 +2756,17 @@ try (TaskScope scope = TaskScope.builder().build()) {
 
 If _any_ task failure should immediately abort the entire operation and propagate the error, map to `join()` directly. The first exception encountered will throw a `CompletionException`, breaking the stream and triggering the `try-with-resources` cleanup.
 ```java
-try (TaskScope scope = TaskScope.builder().build()) {
+try (TaskScope<Data> scope = TaskScope.builder().build()) {
     for (int i = 0; i < 10; i++) {
         scope.fork(() -> fetchDataFromShard(i));
     }
     
     // If ANY task fails, join() throws CompletionException, aborting the stream
-    List<Data> results = scope.completions()
-        .map(Promise::join) 
-        .limit(10)
-        .toList();
+    List<Data> results =
+    scope.completions()
+         .map(Promise::join) 
+         .limit(10)
+         .toList();
         
 } catch (CompletionException ex) {
     // Unwrap to find the actual business exception
@@ -2771,7 +2779,7 @@ try (TaskScope scope = TaskScope.builder().build()) {
 
 Sometimes you need to inspect both outcomes without throwing. You can collect the raw `Promise` objects and partition them.
 ```java
-try (TaskScope scope = TaskScope.builder().build()) {
+try (TaskScope<object> scope = TaskScope.builder().build()) {
     for (String url : urls) {
         scope.fork(() -> pingService(url));
     }
@@ -2801,7 +2809,7 @@ try (TaskScope scope = TaskScope.builder().build()) {
 
 Unlike standard `StructuredTaskScope`, which is strictly single-use, a `TaskScope` can be reset and reused within the same thread for multiple independent batches of work. Calling `scope.reset()` cancels any lingering tasks, clears the internal tracking, and drains the completion queue, returning the scope to its initial state.
 ```java
-try (TaskScope scope = TaskScope.builder().name("ReusableScope").build()) {
+try (TaskScope<Object> scope = TaskScope.builder().name("ReusableScope").build()) {
     
     // Batch A
     scope.fork(() -> processBatchA1());
@@ -2829,12 +2837,12 @@ try (TaskScope scope = TaskScope.builder().name("ReusableScope").build()) {
 
 `TaskScope` provides a pragmatic scope-level timeout via the builder:
 ```java
-try (TaskScope scope = TaskScope.builder() .timeout(Duration.ofSeconds(5)) .build()) {
+try (TaskScope<String> scope = TaskScope.builder() .timeout(Duration.ofSeconds(5)) .build()) {
     for (String url : urls) {
         scope.fork(() -> fetchFromUrl(url));
     }
 
-    List<Object> results = scope.completions()
+    List<String> results = scope.completions()
         .filter(Promise.State.SUCCESS)
         .map(Promise::join)
         .toList();
@@ -2854,7 +2862,7 @@ If a timeout happens while consuming `scope.completions()`, the stream does **no
 
 So this remains valid:
 ```java
-List<Object> successful = scope.completions()
+List<String> successful = scope.completions()
     .filter(Promise.State.SUCCESS)
     .map(Promise::join)
     .toList();
@@ -2866,13 +2874,13 @@ List<Object> successful = scope.completions()
 
 But if the timeout has already fired, the scope remains timed out, and subsequent `fork(...)` calls still throw `CompletionException(TimeoutException)`. If you want a fresh timeout for a new batch, create a new scope, for example:
 ```java
-try (TaskScope scope1 = TaskScope.builder()
+try (TaskScope<Object> scope1 = TaskScope.builder()
         .timeout(Duration.ofSeconds(5))
         .build()) {
     // batch 1
 }
 
-try (TaskScope scope2 = TaskScope.builder()
+try (TaskScope<Object> scope2 = TaskScope.builder()
         .timeout(Duration.ofSeconds(5))
         .build()) {
     // batch 2
@@ -2884,7 +2892,7 @@ The timeout is intentionally not inherited automatically, because timeout is a l
 
 If you want a child scope to have a timeout, configure it explicitly:
 ```java
-try (TaskScope child = parent.toBuilder()
+try (TaskScope<Object> child = parent.toBuilder()
         .timeout(Duration.ofSeconds(2))
         .build()) {
     // ...
@@ -2896,10 +2904,10 @@ This gives you a useful scope-level timeout without sacrificing the simple owner
 
 Regardless of scope-level timeout settings, you can easily enforce timeouts on **individual forked tasks**. Because `scope.fork()` returns a standard `Promise`, you can simply chain the `.orTimeout()` method directly to the returned promise.
 ```java
-try (TaskScope scope = TaskScope.builder().build()) {
+try (TaskScope<String> scope = TaskScope.builder().build()) {
     // Fork a task and apply a per-task timeout
-    Promise<String> timedTask = scope.fork(() -> slowNetworkCall())
-                                     .orTimeout(Duration.ofSeconds(5), true); // true = cancel underlying task on timeout
+    Promise<String> timedTask = scope.fork(() -> slowNetworkCall());
+    timedTask.orTimeout(Duration.ofSeconds(5), true); // true = cancel underlying task on timeout
                                      
     // Collect successful results, naturally ignoring tasks that timed out
     List<String> results = scope.completions()
@@ -2916,10 +2924,10 @@ This approach gives you fine-grained, per-task timeout control without compromis
 
 Alternatively, you may implement a **Global Batch Timeout** pattern — you can simply fork a "timeout" task alongside your work tasks and use the Stream API's `takeWhile` to stop processing the moment the timeout task completes.
 ```java
-try (TaskScope scope = TaskScope.builder().build()) { // Defaults to virtual threads
+try (TaskScope<String> scope = TaskScope.builder().build()) { // Defaults to virtual threads
     
     // 1. Fork a "timeout" task first
-    Promise<Object> timeoutPromise = scope.fork(() -> {
+    Promise<String> timeoutPromise = scope.fork(() -> {
         Thread.sleep(Duration.ofSeconds(5)); 
         return "TIMEOUT";
     });
@@ -2930,11 +2938,12 @@ try (TaskScope scope = TaskScope.builder().build()) { // Defaults to virtual thr
     }
     
     // 3. Process completions until the timeout task finishes
-    List<Object> results = scope.completions()
-        .takeWhile(p -> p != timeoutPromise) // Short-circuits the exact moment timeoutPromise completes
-        .filter(Promise.State.SUCCESS)       // Tolerates individual work failures
-        .map(Promise::join)
-        .toList();
+    List<String> results =
+    scope.completions()
+         .takeWhile(p -> p != timeoutPromise) // Short-circuits the exact moment timeoutPromise completes
+         .filter(Promise.State.SUCCESS)       // Tolerates individual work failures
+         .map(Promise::join)
+         .toList();
         
 } // try-with-resources automatically cancels all remaining uncompleted work tasks here
 ```
@@ -2994,11 +3003,11 @@ public class TaskScopeAtAGlance {
 
         System.out.println("[Main] Starting main scope with 5s scope-level timeout...\n");
 
-        try (TaskScope scope = TaskScope.builder()
-                                        .name("MainScope")
-                                        .timeout(Duration.ofSeconds(5))
-                                        .contextualizer(relay)
-                                        .build()) {
+        try (var scope = TaskScope.builder()
+                                  .name("MainScope")
+                                  .timeout(Duration.ofSeconds(5))
+                                  .contextualizer(relay)
+                                  .build(String.class)) {
 
             // ------------------------------------------------------------
             // 1. Nested scope invocation as a separate fork from main scope
@@ -3026,7 +3035,6 @@ public class TaskScopeAtAGlance {
             scope.completions()
                  .filter(Promise.State.SUCCESS)
                  .map(Promise::join)
-                 .map(Object::toString)
                  .limit(quorumSize)
                  .toList();
 
@@ -3073,7 +3081,7 @@ public class TaskScopeAtAGlance {
 
         // Child scope inherits executor and contextualizer from parent scope,
         // but does not inherit the parent's timeout.
-        try (TaskScope nestedScope = parentScopeBuilder.name("NestedScope").build()) {
+        try (TaskScope<String> nestedScope = parentScopeBuilder.name("NestedScope").build()) {
 
             for (int i = 1; i <= 3; i++) {
                 final int detailId = i;
@@ -3086,7 +3094,6 @@ public class TaskScopeAtAGlance {
             return nestedScope.completions()
                               .filter(Promise.State.SUCCESS)
                               .map(Promise::join)
-                              .map(String.class::cast)
                               .limit(3)
                               .collect(Collectors.joining(" | "));
         }
