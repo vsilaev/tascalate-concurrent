@@ -102,10 +102,15 @@ public abstract class CustomContextVar<T> extends ModifiableContextVar<T> {
             super(name, reader, writer, eraser);
         }
         
+        private T getAndSet(T newValue) {
+            T prevValue =  get();
+            set(newValue);
+            return prevValue;
+        }
+        
         @Override
         public <V> V callWith(T capturedValue, Callable<V> code) throws Exception {
-            T prevValue =  this.get();
-            set(capturedValue);
+            T prevValue = getAndSet(capturedValue);
             try {
                 return code.call();
             } finally {

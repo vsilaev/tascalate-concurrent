@@ -34,7 +34,7 @@ import java.util.stream.Collectors;
  * @param <T> the common supertype of the values held by the grouped variables
  * @see ContextVar
  */
-abstract class ContextVarGroup<T> implements ContextVar<List<T>> {
+abstract class ContextVarGroup<T> implements ContextVar<List<T>>, ReversibleContextVarGroup {
     
     /** The list of context variables managed by this group. */
     final List<? extends ContextVar<? extends T>> vars;
@@ -46,6 +46,11 @@ abstract class ContextVarGroup<T> implements ContextVar<List<T>> {
      */
      ContextVarGroup(List<? extends ContextVar<? extends T>> vars) {
          this.vars = vars;
+     }
+     
+     @Override
+     public List<? extends ContextVar<?>> unapply() {
+         return vars;
      }
      
      /**
