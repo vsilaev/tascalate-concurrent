@@ -44,18 +44,25 @@ import java.util.stream.Collectors;
  * @see ScopedValueVar
  * @see ScopedValue.Carrier
  */
-final class ScopedValueVarGroup<T> implements ContextVar<List<T>> {
+final class ScopedValueVarGroup<T> implements ContextVar<List<T>>, ReversibleContextVarGroup {
+
+    /** Original grouped scoped-value variables, in group order - retained for {@link #unapply()}. */
+    private final List<? extends ScopedValueVar<?>> members;
 
     /** The list of underlying {@link ScopedValue} delegates. */
     private final List<? extends ScopedValue<? extends T>> scopedValues;
 
-    /**
-     * Constructs a new group with the specified list of scoped values.
-     *
-     * @param scopedValues the scoped values to group
-     */
-    ScopedValueVarGroup(List<? extends ScopedValue<? extends T>> scopedValues) {
-        this.scopedValues = scopedValues;
+    ScopedValueVarGroup(List<? extends ScopedValueVar<? extends T>> members) {
+        this.members = members;
+        this.scopedValues = members.stream()
+            .map(sv -> sv.delegate)
+            .collect(Collectors.toList());
+    }
+
+    /** Members in group order; used by relay merging to flatten this group. */
+    @Override
+    public List<? extends ContextVar<?>> unapply() {
+        return members;
     }
 
     /**
@@ -163,11 +170,8 @@ final class ScopedValueVarGroup<T> implements ContextVar<List<T>> {
      */
     @SuppressWarnings({ "rawtypes", "unchecked" })
     static final Function<List<? extends ContextVar<?>>, ? extends ContextVar<List<?>>> FACTORY = vars -> {
-        List<ScopedValue<?>> svs = new ArrayList<>();
-        vars.forEach(v -> {
-            ScopedValueVar<?> tv = (ScopedValueVar<?>)v;
-            svs.add(tv.delegate);
-        });
-        return new ScopedValueVarGroup(svs);
+        List<ScopedValueVar<?>> members = new ArrayList<>(vars.size());
+        vars.forEach(v -> members.add((ScopedValueVar<?>) v));
+        return new ScopedValueVarGroup(members);
     };
 }

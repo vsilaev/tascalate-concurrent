@@ -185,11 +185,45 @@ class CompositeContextRelay extends ContextRelay<Object> {
         if (relay instanceof CompositeContextRelay) {
             parts.addAll(((CompositeContextRelay) relay).parts);
         } else if (relay instanceof WithDynamicValue) {
-            parts.add(((WithDynamicValue<?>) relay).contextVar);
+            flattenVar(((WithDynamicValue<?>) relay).contextVar, parts);
         } else if (relay instanceof WithCapturedValue) {
-            parts.add(((WithCapturedValue<?>) relay).varBinding);
+            flattenBinding(((WithCapturedValue<?>) relay).varBinding, parts);
         } else {
-            throw new IllegalStateException("Unknown ContextRelay flavor: " + relay.getClass());
+            parts.add(relay.captureContext());
+        }
+    }
+
+    private static void flattenVar(ContextVar<?> var, List<Object> parts) {
+        List<? extends ContextVar<?>> members = membersOf(var);
+        if (members == null) {
+            parts.add(var);                                   // leaf
+        } else {
+            for (ContextVar<?> member : members) {
+                parts.add(member);                            // homogeneous group -> leaves
+            }
+        }
+    }
+
+    private static void flattenBinding(VarBinding<?> binding, List<Object> parts) {
+        List<? extends ContextVar<?>> members = membersOf(binding.variable);
+        if (members == null) {
+            parts.add(binding);                               // leaf binding
+            return;
+        }
+        // group binding: zip members with the positional value list
+        List<?> values = (List<?>) binding.value;
+        int n = Math.min(members.size(), values.size());
+        for (int i = 0; i < n; i++) {
+            parts.add(VarBinding.create(castVar(members.get(i)), values.get(i)));
+        }
+    }
+
+    /** Members of a group variable, or {@code null} for a leaf. */
+    private static List<? extends ContextVar<?>> membersOf(ContextVar<?> var) {
+        if (var instanceof ReversibleContextVarGroup) {
+            return ((ReversibleContextVarGroup) var).unapply();
+        } else {
+            return null;
         }
     }
 

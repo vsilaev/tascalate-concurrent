@@ -31,7 +31,8 @@ import java.util.stream.Collectors;
  * @param <T> the common supertype of the values held by the grouped variables
  * @see ModifiableContextVar
  */
-abstract class ModifiableContextVarGroup<T> extends ModifiableContextVar<List<T>>  {
+abstract class ModifiableContextVarGroup<T> extends ModifiableContextVar<List<T>> 
+                                            implements ReversibleContextVarGroup {
     
     /** The list of modifiable context variables managed by this group. */
     final List<? extends ModifiableContextVar<? extends T>> vars;
@@ -44,6 +45,11 @@ abstract class ModifiableContextVarGroup<T> extends ModifiableContextVar<List<T>
     ModifiableContextVarGroup(List<? extends ModifiableContextVar<? extends T>> vars) {
          this.vars = vars;
      }
+    
+    /** Members in group order; used by relay merging to flatten this group. */
+    public List<? extends ContextVar<?>> unapply() {
+        return vars;
+    }
      
      /**
       * Retrieves the current values of all variables in this group.

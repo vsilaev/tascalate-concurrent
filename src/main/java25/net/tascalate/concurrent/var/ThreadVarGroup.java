@@ -64,7 +64,11 @@ import java.util.stream.Collectors;
  * @see ThreadVar
  * @see ScopedValue.Carrier
  */
-final class ThreadVarGroup<T> implements ContextVar<List<T>> {
+final class ThreadVarGroup<T> implements ContextVar<List<T>>, ReversibleContextVarGroup {
+    
+    
+    /** Original grouped portable variables, in group order — retained for {@link #unapply()}. */
+    private final List<? extends ThreadVar<?>> members;
 
     /**
      * The underlying scoped values, one per grouped {@link ThreadVar}.
@@ -79,9 +83,17 @@ final class ThreadVarGroup<T> implements ContextVar<List<T>> {
      *
      * @param scopedValues the scoped values to bind collectively, in group order
      */
-    ThreadVarGroup(List<? extends ScopedValue<Object>> scopedValues) {
-         this.scopedValues = scopedValues;
-     }
+    ThreadVarGroup(List<? extends ThreadVar<?>> members) {
+        this.members = members;
+        this.scopedValues = members.stream()
+            .map(tv -> tv.scopedValue)
+            .collect(Collectors.toList());
+    }
+    
+    /** Members in group order; used by relay merging to flatten this group. */
+    public List<? extends ContextVar<?>> unapply() {
+        return members;
+    }
 
      /**
       * {@inheritDoc}
@@ -212,11 +224,8 @@ final class ThreadVarGroup<T> implements ContextVar<List<T>> {
       */
      @SuppressWarnings({ "rawtypes", "unchecked" })
      static final Function<List<? extends ContextVar<?>>, ? extends ContextVar<List<?>>> FACTORY = vars -> {
-         List<ScopedValue<Object>> svs = new ArrayList<>();
-         vars.forEach(v -> {
-             ThreadVar<?> tv = (ThreadVar<?>)v;
-             svs.add(tv.scopedValue);
-         });
-         return new ThreadVarGroup(svs);
+         List<ThreadVar<?>> members = new ArrayList<>(vars.size());
+         vars.forEach(v -> members.add((ThreadVar<?>) v));
+         return new ThreadVarGroup(members);
      };
 }
