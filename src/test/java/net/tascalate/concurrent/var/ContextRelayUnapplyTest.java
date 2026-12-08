@@ -2,6 +2,8 @@ package net.tascalate.concurrent.var;
 
 import static org.junit.Assert.*;
 
+import java.util.concurrent.atomic.AtomicInteger;
+
 import org.junit.Test;
 
 /**
@@ -170,6 +172,72 @@ public class ContextRelayUnapplyTest {
         } finally {
             storeStrict.reset();
             storeOpt.reset();
+        }
+    }
+    
+    // Add to ContextRelayMergeTest.java
+
+    @Test
+    public void dynamicOverriddenBySnapshotDiscardsDynamicReads() {
+        AtomicInteger reads = new AtomicInteger();
+        AtomicInteger writes = new AtomicInteger();
+        AtomicInteger clears = new AtomicInteger();
+        ThreadLocal<String> store = new ThreadLocal<>();
+        
+        ContextVar<String> var = CustomContextVar.define("dyn-snap-efficiency",
+            () -> { reads.incrementAndGet(); return store.get(); },
+            v -> { writes.incrementAndGet(); store.set(v); },
+            () -> { clears.incrementAndGet(); store.remove(); }
+        );
+
+        // Merge dynamic (left) with snapshot (right). Snapshot should win.
+        ContextRelay<?> merged = var.relay().and(var.bind("Frozen").relay());
+
+        store.set("Ambient");
+        try {
+            // contextual() captures context eagerly. 
+            // If dedup failed, the dynamic part would trigger var.get() right here.
+            Runnable action = merged.optimized().contextual(() -> {
+                // Read directly from the underlying store to avoid incrementing the 'reads' counter
+                assertEquals("Frozen", store.get());
+            });
+            
+            // Verify no reads happened during captureContext()
+            assertEquals("Dynamic read must be skipped when overridden by snapshot during capture", 0, reads.get());
+            
+            // Now execute the block
+            action.run();
+
+            assertEquals("Snapshot must write exactly once", 1, writes.get());
+            assertEquals("Snapshot must clear exactly once", 1, clears.get());
+        } finally {
+            store.remove();
+        }
+    }
+
+    @Test
+    public void subsequentSnapshotsKeepOnlyRightmostWithoutMultiplyingWrites() {
+        AtomicInteger writes = new AtomicInteger();
+        AtomicInteger clears = new AtomicInteger();
+        ThreadLocal<String> store = new ThreadLocal<>();
+        
+        ContextVar<String> var = CustomContextVar.define("snap-snap-efficiency",
+            () -> store.get(),
+            v -> { writes.incrementAndGet(); store.set(v); },
+            () -> { clears.incrementAndGet(); store.remove(); }
+        );
+
+        // Merge two snapshots for the same variable. Rightmost should win.
+        ContextRelay<?> merged = var.bind("First").relay().and(var.bind("Second").relay());
+
+        try {
+            merged.optimized().contextual(() -> assertEquals("Second", var.get())).run();
+
+            // If dedup failed, both bindings would be grouped/applied, resulting in 2 writes.
+            assertEquals("Rightmost snapshot must win without multiplying writes", 1, writes.get());
+            assertEquals("Must clear exactly once", 1, clears.get());
+        } finally {
+            store.remove();
         }
     }
 }
