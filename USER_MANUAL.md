@@ -1063,7 +1063,7 @@ To solve this issue, Tascalate Concurrent provides the `ContextVar` API. It serv
 You can define context variables in several ways depending on your needs:
 
 ### Portable Variables (Recommended)
-Uses `ThreadLocal` on JDK 8-24, and `ScopedValue` on JDK 25+. This is the default choice for new code.
+Uses `ThreadLocal` on JDK 8-24, and `ScopedValue` on JDK 25+. This is the default choice for new code — the storage is selected by the multi-release JAR at runtime, and your code depends only on the `ContextVar` interface.
 ```java
 static final ContextVar<Principal> CURRENT_PRINCIPAL = ContextVar.newInstance("principal");
 static final ContextVar<Locale> CURRENT_LOCALE = ContextVar.newInstance("locale");
@@ -1101,6 +1101,8 @@ You can switch modes on individual variables or on an entire `ContextRelay`:
 ```java
 ContextRelay<?> optimizedRelay = ContextVar.relay(MY_VAR1, MY_VAR2, MY_VAR3).optimized();
 ```
+On a relay, `strict()` / `optimized()` change only the propagation mode — the relay's flavor (dynamic vs. snapshot, see below) and any captured value are preserved.
+
 _(Note: On JDK 25+, `ScopedValue` bindings are inherently immutable and automatically restoring, so `strict()` and `optimized()` are effectively identical and carry no performance difference.)_
 
 ## 3. Synchronous Execution
@@ -1115,28 +1117,37 @@ ContextVar.bind(MyService.CURRENT_PRINCIPAL, principal)
               processRequest();
           });
 ```
+The same binding chain can also be terminated with `.relay()` to freeze the bound values into a relay for asynchronous use — see [4.3](#43-freezing-explicitly-bound-values-bindrelay).
+
 ## 4. Asynchronous Execution & Contextual Promises
 
-To propagate context across thread boundaries (e.g., to thread pools or asynchronous `Promise` chains), you create a `ContextRelay`.
+To propagate context across thread boundaries (e.g., to thread pools or asynchronous `Promise` chains), you create a `ContextRelay`. A relay operates in one of two **flavors**:
 
-There are two main strategies for promises:
+-   **Dynamic (the default for `ContextVar.relay(...)`)**: the relay holds the context variables themselves and reads their values lazily, at each capture point. For promises, the snapshot is taken _each time a callback is registered_ on the decorated chain — every stage observes the context of the code that chained it, so context "flows" through long asynchronous chains.
+-   **Snapshot**: the relay holds an immutable value captured once. Every callback, task, or action contextualized by it runs within that single frozen snapshot, regardless of when or where it executes.
 
--   **Static capture (`contextualPromises()`)**: The context snapshot is taken _once_ when the decorator is created. Every callback in the chain uses that same snapshot.
--   **Dynamic resolution (`dynamicContextualPromises()`)**: The context snapshot is taken _each time a callback is registered_ on the promise chain. This allows context to "flow" and update as the chain progresses through different threads.
+You convert between flavors with two methods:
 
-#### Example: Context-Aware Promises
+-   `relay.snapshot()` — captures the variables' **current** values _at the moment of the call_ and returns a frozen relay. It always re-captures: calling it on an already-frozen relay **refreshes** the snapshot rather than returning the same instance.
+-   `relay.dynamic()` — returns a live relay over the same variables, discarding any captured value. On an already-dynamic relay it returns the same instance.
+
+All promise-wrapping entry points — `contextualPromises()`, `contextualPromise(promise)`, and the type-preserving `contextualDependentPromises()` / `contextualDependentPromise(promise)` for `DependentPromise` chains — honor the relay's flavor. There are no separate "dynamic" method families anymore.
+
+### 4.1. Dynamic Resolution (Default)
+
 ```java
 // [1] Define a ContextRelay holding the variables you want to propagate.
 // This is immutable, thread-safe, and may be shared globally.
+// Relays created via ContextVar.relay(...) are DYNAMIC by default.
 ContextRelay<?> relay = ContextVar.relay(
     MyService.CURRENT_PRINCIPAL, 
     MyService.CURRENT_LOCALE,
     MyService.TRACE_ID
 );
 
-// [2] Create a promise decorator function. 
-// We use dynamicContextualPromises() so that context is captured when each stage is chained.
-Function<Promise<String>, Promise<String>> contextualPromise = relay.dynamicContextualPromises();
+// [2] Create a promise decorator function.
+// With a dynamic relay, context is captured when each stage is chained.
+Function<Promise<String>, Promise<String>> contextualPromise = relay.contextualPromises();
 
 // [3] Apply the decorator to your Promise chain.
 // Assuming you are in an HTTP request thread where the context variables are already bound:
@@ -1153,7 +1164,80 @@ Promise<Void> httpRequest =
                        executeHttpRequest(url);
                    });
 ```
-In the example above, after applying `.as(contextualPromise)`, all derived promises (i.e., code blocks in `thenApply` / `thenAccept`) will have access to the contextual information captured from the originating thread even that task submitted to `supplyAsync` is not contextual. _(Note the use of `.get()` to read the `ContextVar` value inside the asynchronous blocks)._
+In the example above, after applying `.as(contextualPromise)`, every derived promise (i.e., each code block in `thenApply` / `thenAccept`) runs with the context that was active **where that stage was chained** — here, the HTTP request thread — even though the task submitted to `supplyAsync` itself is not contextualized. _(Note the use of `.get()` to read the `ContextVar` value inside the asynchronous blocks.)_
+
+### 4.2. Static Capture via `snapshot()`
+
+When you need one fixed snapshot shared by every stage — e.g., a reusable decorator created ahead of time — freeze the relay first:
+```java
+// Freeze the context of the current thread once, at this very moment:
+Function<Promise<String>, Promise<String>> frozenDecorator =
+    relay.snapshot().contextualPromises();
+
+// Every callback of every promise transformed by frozenDecorator runs
+// within that single snapshot — regardless of where or when it is chained:
+Promise<String> decorated = originalPromise
+    .as(frozenDecorator)
+    .thenApply(v -> transform(v));
+```
+
+### 4.3. Freezing Explicitly Bound Values: `bind(...).relay()`
+
+A binding chain can be terminated with `.relay()` instead of `run` / `supply` / `call`. This produces a **snapshot** relay frozen to the values you explicitly bound — not to whatever happens to be ambient on any thread:
+```java
+ContextRelay<?> frozen = ContextVar.bind(MyService.CURRENT_PRINCIPAL, principal)
+                                   .bind(MyService.CURRENT_LOCALE, Locale.US)
+                                   .relay();
+
+// Every task / callback contextualized by this relay runs with
+// the bound principal and Locale.US, regardless of the ambient context:
+ExecutorService pooled = frozen.contextual(myExecutor);
+Promise<String> p = frozen.contextualPromise(originalPromise);
+```
+Variables of the same kind are merged into group variables exactly as for synchronous `run(...)`, so batched application stays cheap.
+
+_(Gotcha: `frozen.snapshot()` re-reads the variables' **current** values — it does not restore the bound ones. Use `frozen.dynamic()` to switch the relay back to live resolution.)_
+
+### 4.4. Extension-Method Style
+
+If you use Lombok's `@ExtensionMethod` (or a similar compiler plugin), `PromiseOperations` lets you chain context propagation directly on the promise instead of building a decorator function:
+```java
+@ExtensionMethod({PromiseOperations.class})
+public class MyService {
+    public Promise<Void> httpRequest() {
+        return CompletableTask.supplyAsync(() -> getDownloadUrlTemplate(), myExecutor)
+            .contextual(relay)      // same as relay.contextualPromise(...)
+            .thenApply(url -> buildUrl(url))
+            .thenAccept(url -> executeHttpRequest(url));
+    }
+}
+```
+Capture timing follows the relay's flavor, exactly as above; pass `relay.snapshot()` to freeze. Applied to a `DependentPromise`, `contextual(...)` preserves the dependent API surface. The same class offers `interruptible()`, `tryApply` / `tryCompose` (asynchronous try-with-resources), and other fluent decorators.
+
+### 4.5. Capture Semantics at a Glance
+
+Every entry point _resolves_ the relay's context at a specific moment. What that yields depends on the flavor: a fresh reading of the variables for a dynamic relay, the frozen value for a snapshot relay.
+
+| Entry point | When the context is resolved |
+|---|---|
+| `ContextVar.bind(...).run/supply/call` | Values are fixed by the binding chain and applied for the duration of the block (synchronous). |
+| `ContextVar.bind(...).relay()` | Values are fixed by the binding chain; the returned **snapshot** relay applies them to every contextual execution. |
+| `relay.contextual(Runnable / Callable / Supplier / Function / ...)` | When `contextual(...)` is invoked; every invocation of the returned action reuses the resolved context. |
+| `relay.contextual(Executor / ExecutorService / TaskExecutorService / ScheduledExecutorService)` | On each `execute` / `submit` / `invokeAll` / `invokeAny` / `schedule` call. |
+| `relay.contextualPromises()` / `contextualPromise(...)` (and `DependentPromise` variants) | Each time a callback is registered on a decorated promise (i.e., when each dependent stage is created). |
+| `relay.snapshot()` | Immediately — captures the variables' current values and returns a frozen relay. |
+| `relay.dynamic()` | Never captures — returns a live relay that resolves values at each capture point. |
+
+### 4.6. Migrating from Earlier Versions
+
+The separate "dynamic" method families were removed in favor of relay flavors:
+
+| Before | Now |
+|---|---|
+| `relay.dynamicContextualPromises()` | `relay.contextualPromises()` (dynamic is the default) |
+| `relay.dynamicContextualDependentPromises()` | `relay.contextualDependentPromises()` |
+| `relay.dynamicContextualPromise(p)` / `dynamicContextualDependentPromise(p)` | `relay.contextualPromise(p)` / `contextualDependentPromise(p)` |
+| Old eager `relay.contextualPromises()` (one snapshot at decorator creation) | `relay.snapshot().contextualPromises()` |
 
 ## 5. Undecorating Promises
 
@@ -1168,7 +1252,7 @@ Promise<Void> afterHttpRequest =
 ```
 ## 6. Contextual Executors
 
-If you prefer to contextualize the executor itself rather than individual promises, you can wrap any `Executor` or `ExecutorService`. The context will be captured dynamically at the exact moment a task is submitted:
+If you prefer to contextualize the executor itself rather than individual promises, you can wrap any `Executor`, `ExecutorService`, `TaskExecutorService`, or `ScheduledExecutorService`. With a **dynamic** relay (the default), nothing is captured when the executor is wrapped — the context is resolved at the exact moment a task is submitted:
 ```java
 ExecutorService contextualExecutor = relay.contextual(myExecutor);
 
@@ -1177,6 +1261,22 @@ contextualExecutor.submit(() -> {
     processInBackground();
 });
 ```
+Tasks submitted from different contexts therefore inherit different snapshots. With a **snapshot** relay (`relay.snapshot().contextual(myExecutor)`, or one built via `bind(...).relay()`), the frozen values are applied to every task instead.
+
+_(Note: for periodic tasks submitted to a contextual `ScheduledExecutorService`, the context resolved at scheduling time is reused for every repetition of the task.)_
+
+## 7. Contextualizing Individual Actions
+
+For APIs you don't control (listeners, callbacks, third-party hooks), wrap a single action instead of an executor or a promise:
+```java
+Runnable task = relay.contextual(() ->
+    log.info("user={}", MyService.CURRENT_PRINCIPAL.get())
+);
+
+// Later, on any thread:
+task.run(); // runs within the context resolved when contextual(...) was invoked
+```
+The context is resolved when `contextual(...)` is called — a fresh snapshot for a dynamic relay, the frozen value for a snapshot relay — and every invocation of the returned action reuses it. Overloads exist for `Runnable`, `Callable`, `Supplier`, `Consumer`, `BiConsumer`, `Function`, `BiFunction`, `Predicate`, and `BiPredicate`.
 
 # 11. Polling and asynchronous retry functionality
 
