@@ -105,6 +105,7 @@ public abstract class CustomContextVar<T> extends ModifiableContextVar<T> {
         @Override
         public <V> V callWith(T capturedValue, Callable<V> code) throws Exception {
             T prevValue =  this.get();
+            set(capturedValue);
             try {
                 return code.call();
             } finally {
@@ -151,6 +152,7 @@ public abstract class CustomContextVar<T> extends ModifiableContextVar<T> {
         
         @Override
         public <V> V callWith(T capturedValue, Callable<V> code) throws Exception {
+            set(capturedValue);
             try {
                 return code.call();
             } finally {

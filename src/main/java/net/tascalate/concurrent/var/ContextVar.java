@@ -15,16 +15,15 @@
  */
 package net.tascalate.concurrent.var;
 
-import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.List;
-import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.function.Function;
 import java.util.function.Supplier;
-import java.util.stream.Collectors;
 
 /**
  * The core interface representing a contextual variable that holds a value specific
@@ -62,6 +61,8 @@ public interface ContextVar<T> {
      * The chain is terminated either by {@link #run(Runnable)} / {@link #supply(Supplier)} /
      * {@link #call(Callable)} for synchronous execution, or by {@link #relay()} to capture
      * the bound values into a snapshot {@link ContextRelay} for asynchronous execution.
+     * Binding the same variable instance more than once in a chain is rejected when the
+     * chain is executed or relayed.
      * </p>
      *
      * @param <T> the type of the value bound in this specific link of the chain
@@ -101,6 +102,7 @@ public interface ContextVar<T> {
          * Executes the given {@link Runnable} with all bound context variables applied.
          *
          * @param code the code to execute
+         * @throws IllegalStateException if the same variable instance is bound more than once
          */
         public void run(Runnable code) {
             toVarBinding(this).runWith(code);
@@ -112,6 +114,7 @@ public interface ContextVar<T> {
          * @param code the code to execute
          * @param <V>  the return type of the supplier
          * @return the result of the supplier
+         * @throws IllegalStateException if the same variable instance is bound more than once
          */
         public <V> V supply(Supplier<V> code) {
             return toVarBinding(this).supplyWith(code);
@@ -124,6 +127,7 @@ public interface ContextVar<T> {
          * @param <V>  the return type of the callable
          * @return the result of the callable
          * @throws Exception if the callable throws an exception
+         * @throws IllegalStateException if the same variable instance is bound more than once
          */
         public <V> V call(Callable<V> code) throws Exception {
             return toVarBinding(this).callWith(code);
@@ -148,21 +152,12 @@ public interface ContextVar<T> {
          *
          * @return a snapshot relay carrying the bound values; the value type is a wildcard
          *         because the chain may merge variables of different types
+         * @throws IllegalStateException if the same variable instance is bound more than once
          * @see ContextVar#relay()
          * @see ContextRelay#dynamic()
          */
         public ContextRelay<?> relay() {
             return toVarBinding(this).toRelay();
-        }
-
-        /**
-         * Returns this link as a single-element, mutable list of bindings — the
-         * accumulator used while grouping the chain.
-         */
-        private List<VarBinding<?>> varBinding() {
-            List<VarBinding<?>> result = new ArrayList<>(4);
-            result.add(VarBinding.create(variable, value));
-            return result;
         }
 
         /**
@@ -182,59 +177,35 @@ public interface ContextVar<T> {
          * @param top the last link of the chain
          * @return a single binding applying all bound values; a no-op binding when the
          *         chain contributes no variables
+         * @throws IllegalStateException if the same variable instance is bound more than once
          */
         static VarBinding<?> toVarBinding(Binding<?> top) {
             if (null == top.previous) {
                 return top.toVarBinding();
             }
+            return ContextVarHelper.mergeBindings(new Iterator<VarBinding<?>>() {
+                private Binding<?> current = top;
+                private final IdentityHashMap<ContextVar<?>, Boolean> seen = new IdentityHashMap<>();
 
-            Map<Object, List<VarBinding<?>>> gfm = new HashMap<>();
-            for (Binding<?> binding = top; binding != null; binding = binding.previous) {
-                Object key = binding.variable.groupFactory();
-                List<VarBinding<?>> list = gfm.get(key);
-                if (list == null) {
-                    gfm.put(key, binding.varBinding());
-                } else {
-                    list.addAll(binding.varBinding());
+                @Override
+                public boolean hasNext() {
+                    return current != null;
                 }
-            }
-            // This groups separate ThreadLocalVar-s and (most importantly) ScopedValueVar-s
-            // into the single ThreadLocalVarGroup and ScopedValueVarGroup
-            List<VarBinding<?>> groupped =
-            gfm.entrySet()
-               .stream()
-               .map(e -> {
-                   List<VarBinding<?>> list = e.getValue();
-                   if (list.size() == 1) {
-                       return list.get(0);
-                   }
-                   List<ContextVar<?>> variables = new ArrayList<>(list.size());
-                   List<? super Object> values = new ArrayList<>(list.size());
-                   for (VarBinding<?> i : list) {
-                       variables.add(i.variable);
-                       values.add(i.value);
-                   }
-                   // All members share the same groupFactory() — take it from the first
-                   ContextVar<?> anyContextVar = list.get(0).variable;
-                   ContextVar<List<?>> group = anyContextVar.groupFactory().apply(variables);
-                   return VarBinding.create(group, values);
-               })
-               .collect(Collectors.toList());
 
-            if (groupped.isEmpty()) {
-                return VarBinding.create(ContextVar.empty(), null);
-            } else if (groupped.size() == 1) {
-                VarBinding<?> binding = groupped.get(0);
-                return binding;
-            } else {
-                List<ContextVar<?>> topGroups = new ArrayList<>();
-                List<? super Object> topValues = new ArrayList<>();
-                for (VarBinding<?> i : groupped) {
-                    topGroups.add(i.variable);
-                    topValues.add(i.value);
+                @Override
+                public VarBinding<?> next() {
+                    if (current == null) {
+                        throw new NoSuchElementException();
+                    }
+                    ContextVar<?> variable = current.variable;
+                    if (seen.put(variable, Boolean.TRUE) != null) {
+                        throw new IllegalStateException("Context variable bound twice: " + variable);
+                    }
+                    VarBinding<?> result = current.toVarBinding();
+                    current = current.previous;
+                    return result;
                 }
-                return VarBinding.create(new ContextVarGroup.Strict<>(topGroups, true), topValues);
-            }
+            });
         }
     }
 

@@ -17,10 +17,9 @@ package net.tascalate.concurrent.var;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -32,19 +31,19 @@ import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
- * Internal utility class providing helper methods for context variable management, 
+ * Internal utility class providing helper methods for context variable management,
  * grouping, and execution wrapping.
  * <p>
- * This class is not intended for direct use by API consumers and contains 
- * package-private utilities used by {@link ContextVar}, {@link ContextVarGroup}, 
+ * This class is not intended for direct use by API consumers and contains
+ * package-private utilities used by {@link ContextVar}, {@link ContextVarGroup},
  * and related implementations.
  * </p>
  */
 final class ContextVarHelper {
-    
+
     private ContextVarHelper() {
     }
-    
+
     /**
      * Generates a unique anonymous name for a context variable.
      *
@@ -53,9 +52,9 @@ final class ContextVarHelper {
     static String generateVarName() {
         return "<anonymous" + COUNTER.getAndIncrement() + ">";
     }
-    
+
     /**
-     * Iterates over a list of modifiable context variables and applies the corresponding 
+     * Iterates over a list of modifiable context variables and applies the corresponding
      * values from a data list. If a value is {@code null}, the variable is removed.
      *
      * @param variables the list of variables to modify
@@ -76,7 +75,7 @@ final class ContextVarHelper {
             }
         }
     }
-    
+
     /**
      * Wraps a {@link Callable} to execute within the context of a specific variable and value.
      * This is used to build nested execution scopes for {@link ContextVarGroup}.
@@ -96,7 +95,7 @@ final class ContextVarHelper {
             }
         };
     }
-    
+
     /**
      * Maps a list of items using a provided function.
      *
@@ -109,10 +108,10 @@ final class ContextVarHelper {
     static <T, U> List<U> convertList(List<T> list, Function<T, U> mapper) {
         return list.stream().map(mapper).collect(Collectors.toList());
     }
-    
+
     /**
-     * Merges multiple context variables into a single logical unit, grouping them by their 
-     * {@code groupFactory} to optimize context propagation.
+     * Merges multiple context variables into a single logical unit, grouping them by their
+     * {@code groupFactory} to optimize context propagation. Argument order is preserved.
      *
      * @param contextVars the variables to merge
      * @return a single context variable representing the merged group
@@ -123,13 +122,13 @@ final class ContextVarHelper {
         switch (contextVars.length) {
             case 0: return ContextVar.empty();
             case 1: return contextVars[0];
-            default: return merge(new HashSet<>(Arrays.asList(contextVars))); 
+            default: return merge(new LinkedHashSet<>(Arrays.asList(contextVars)));
         }
     }
-    
+
     /**
      * Merges a set of context variables into a single logical unit.
-     * Variables are grouped by their {@code groupFactory} (e.g., all {@code ThreadLocalVar}s 
+     * Variables are grouped by their {@code groupFactory} (e.g., all {@code ThreadLocalVar}s
      * are grouped into a single {@code ThreadLocalVarGroup}) to minimize context switching overhead.
      *
      * @param contextVars the set of variables to merge
@@ -141,44 +140,94 @@ final class ContextVarHelper {
             case 0: return ContextVar.empty();
             case 1: return contextVars.iterator().next();
             default:
-                Map<Object, List<ContextVar<?>>>
-                gfm = new HashMap<>();
-            for (ContextVar<?> contextVar : contextVars) {
-                Object key = contextVar.groupFactory();
-                List<ContextVar<?>> list = gfm.get(key);
-                if (list == null) {
-                    list = new ArrayList<>();
-                    list.add(contextVar);
-                    gfm.put(key, list);
-                } else {
-                    list.addAll(Collections.singletonList(contextVar));
+                Map<Object, List<ContextVar<?>>> gfm = new LinkedHashMap<>();
+                for (ContextVar<?> contextVar : contextVars) {
+                    Object key = contextVar.groupFactory();
+                    List<ContextVar<?>> list = gfm.get(key);
+                    if (list == null) {
+                        list = new ArrayList<>();
+                        list.add(contextVar);
+                        gfm.put(key, list);
+                    } else {
+                        list.add(contextVar);
+                    }
                 }
-            }
-            // This groups separate ThreadLocalVar-s and (most importantly) ScopedLocalVar-s
-            // into the single ThreadLocalVarGroup and ScopedLocalVarGroup
-            List<ContextVar<?>> groupped =
-            gfm.entrySet()
-               .stream()
-               .map(e -> {
-                   List<ContextVar<?>> list = e.getValue();
-                   ContextVar<?> firstVar = list.get(0);
-                   switch (list.size()) {
-                       case 1: return firstVar;
-                       default: return firstVar.groupFactory().apply(list);
-                   }
-               })
-               .collect(Collectors.toList());
-            
-            if (groupped.isEmpty()) {
-                return ContextVar.empty();
-            } else if (groupped.size() == 1) {
-                return groupped.get(0);
-            } else {
-                return new ContextVarGroup.Strict<>(groupped, true);
-            }
+                // This groups separate ThreadLocalVar-s and (most importantly) ScopedValueVar-s
+                // into the single ThreadLocalVarGroup and ScopedValueVarGroup
+                List<ContextVar<?>> groupped =
+                gfm.entrySet()
+                   .stream()
+                   .map(e -> {
+                       List<ContextVar<?>> list = e.getValue();
+                       ContextVar<?> firstVar = list.get(0);
+                       switch (list.size()) {
+                           case 1: return firstVar;
+                           default: return firstVar.groupFactory().apply(list);
+                       }
+                   })
+                   .collect(Collectors.toList());
+                if (groupped.isEmpty()) {
+                    return ContextVar.empty();
+                } else if (groupped.size() == 1) {
+                    return groupped.get(0);
+                } else {
+                    return new ContextVarGroup.Strict<>(groupped, true);
+                }
         }
     }
-    
+
+    /**
+     * Merges frozen bindings into a single binding, grouping variables that share the
+     * same {@code groupFactory()} into one group variable and combining heterogeneous
+     * groups under a strict {@link ContextVarGroup}.
+     * <p>
+     * This is the single grouping implementation shared by {@code ContextVar.Binding}
+     * chains and by relay merging. Encounter order is preserved — the first occurrence
+     * of each group factory fixes its position. Duplicates are <b>not</b> removed;
+     * the caller is responsible for deduplicating variables beforehand.
+     * </p>
+     *
+     * @param bindings the bindings to merge, in application order
+     * @return a single binding applying all supplied values; a no-op binding when no
+     *         bindings are supplied
+     */
+    static VarBinding<?> mergeBindings(Iterator<VarBinding<?>> bindings) {
+        Map<Object, List<VarBinding<?>>> gfm = new LinkedHashMap<>();
+        while (bindings.hasNext()) {
+            VarBinding<?> binding = bindings.next();
+            gfm.computeIfAbsent(binding.variable.groupFactory(), k -> new ArrayList<>(4))
+               .add(binding);
+        }
+        List<VarBinding<?>> grouped = new ArrayList<>(gfm.size());
+        for (List<VarBinding<?>> list : gfm.values()) {
+            if (list.size() == 1) {
+                grouped.add(list.get(0));
+                continue;
+            }
+            List<ContextVar<?>> variables = new ArrayList<>(list.size());
+            List<? super Object> values = new ArrayList<>(list.size());
+            for (VarBinding<?> b : list) {
+                variables.add(b.variable);
+                values.add(b.value);
+            }
+            ContextVar<List<?>> group = list.get(0).variable.groupFactory().apply(variables);
+            grouped.add(VarBinding.create(group, values));
+        }
+        if (grouped.isEmpty()) {
+            return VarBinding.create(ContextVar.empty(), null);
+        }
+        if (grouped.size() == 1) {
+            return grouped.get(0);
+        }
+        List<ContextVar<?>> topVars = new ArrayList<>(grouped.size());
+        List<? super Object> topValues = new ArrayList<>(grouped.size());
+        for (VarBinding<?> b : grouped) {
+            topVars.add(b.variable);
+            topValues.add(b.value);
+        }
+        return VarBinding.create(new ContextVarGroup.Strict<>(topVars, true), topValues);
+    }
+
     /**
      * A singleton empty context variable that performs no operations and holds no state.
      * Used as a placeholder when no context variables are specified.
@@ -188,28 +237,24 @@ final class ContextVarHelper {
         public Object get() {
             return null;
         }
-        
         @Override
         public <V> V callWith(Object capturedValue, Callable<V> code) throws Exception {
             return code.call();
         }
-        
         @Override
         public void runWith(Object capturedValue, Runnable code) {
             code.run();
         }
-        
         @Override
         public <V> V supplyWith(Object capturedValue, Supplier<V> code) {
             return code.get();
         }
-        
         @Override
         public String toString() {
             return "<empty-ctx-vars>";
         }
     };
-    
+
     /** Counter for generating unique anonymous variable names. */
     private static final AtomicLong COUNTER = new AtomicLong();
 }

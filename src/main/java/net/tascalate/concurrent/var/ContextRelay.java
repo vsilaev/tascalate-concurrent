@@ -42,20 +42,33 @@ import net.tascalate.concurrent.decorators.PromiseCustomizer;
  * <p>While {@link ContextVar#bind(Object)} applies context to <b>synchronous</b> execution
  * blocks, {@code ContextRelay} transfers context to code that runs later and/or on a
  * different thread. Relays are created via {@link ContextVar#relay()} or the static
- * factories {@link ContextVar#relay(ContextVar...)} and {@link ContextVar#relay(java.util.Set)},
- * which merge several context variables into a single relay.
+ * factories {@link ContextVar#relay(ContextVar...)} and {@link ContextVar#relay(java.util.Set)}
+ * (dynamic flavor), via {@link ContextVar.Binding#relay()} to freeze explicitly bound
+ * values (snapshot flavor), or combined via {@link #and(ContextRelay)} /
+ * {@link #merge(ContextRelay...)}.
  *
- * <h2 id="relay-flavors">Relay flavors: dynamic vs snapshot</h2>
- * A relay operates in one of two flavors:
+ * <h2 id="relay-flavors">Relay flavors</h2>
+ * A relay operates in one of three flavors:
  * <ul>
  *   <li><b>Dynamic</b> — holds the context variable itself and reads its value lazily,
  *       at each capture point. This is the flavor of relays created by
  *       {@code ContextVar.relay(...)}.</li>
  *   <li><b>Snapshot</b> — holds an immutable value captured once, when {@link #snapshot()}
- *       is called; every contextual execution reuses that frozen value, regardless of when
- *       or where it runs.</li>
+ *       is called or when a binding chain is terminated with
+ *       {@link ContextVar.Binding#relay()}; every contextual execution reuses that frozen
+ *       value, regardless of when or where it runs.</li>
+ *   <li><b>Composite</b> — produced by {@link #and(ContextRelay)} /
+ *       {@link #merge(ContextRelay...)} when the combined members mix live and frozen
+ *       values. Live members are read at each capture point, frozen members are reused
+ *       as is; the group structure is built once, so a capture costs only value reads.</li>
  * </ul>
- * {@link #dynamic()} and {@link #snapshot()} convert between the flavors:
+ * Merging is structural, never a nesting of decorators: members are flattened, duplicate
+ * variables are removed (rightmost wins), and the result is normalized back to a plain
+ * dynamic or snapshot relay whenever all members share one flavor. On a composite,
+ * {@link #snapshot()} freezes the live members too, and {@link #dynamic()} discards all
+ * frozen values.
+ *
+ * <p>{@link #dynamic()} and {@link #snapshot()} convert between the flavors:
  * {@code dynamic()} on an already dynamic relay returns {@code this}, while
  * {@code snapshot()} always captures the variable's <em>current</em> value — so calling it
  * on a snapshot relay <em>refreshes</em> the snapshot rather than returning {@code this}.
@@ -65,7 +78,8 @@ import net.tascalate.concurrent.decorators.PromiseCustomizer;
  * <h2 id="capture-semantics">Capture semantics</h2>
  * Every wrapping method <em>resolves</em> the relay's context at a family-specific moment.
  * What resolution yields depends on the flavor: a dynamic relay takes a fresh snapshot of
- * the variable at that moment, a snapshot relay returns its frozen binding.
+ * the variable at that moment, a snapshot relay returns its frozen binding, and a composite
+ * reads its live members while reusing its frozen ones.
  * <ul>
  *   <li><b>Functional wrappers</b> ({@link #contextual(Runnable)}, {@link #contextual(Callable)},
  *       {@link #contextual(Supplier)}, etc.) — resolved when {@code contextual(...)} is invoked;
@@ -84,14 +98,20 @@ import net.tascalate.concurrent.decorators.PromiseCustomizer;
  * </ul>
  *
  * @param <X> the type of the relayed context value ({@code List<?>} for merged groups)
+ * @see #and(ContextRelay)
+ * @see #merge(ContextRelay...)
  * @see #dynamic()
  * @see #snapshot()
  * @see ContextVar#relay()
  * @see ContextVar#relay(ContextVar...)
+ * @see ContextVar.Binding#relay()
  */
 public abstract class ContextRelay<X> {
 
     ContextRelay() {}
+
+    /** Whether this relay propagates nothing — the identity element for {@link #and}. */
+    abstract boolean isEmptyRelay();
 
     /**
      * Returns a relay whose context variable applies <b>strict</b> (pessimistic)
@@ -119,7 +139,7 @@ public abstract class ContextRelay<X> {
      * <p>
      * A dynamic relay reads the variable's current value <b>at the moment of this call</b>;
      * a snapshot relay returns its previously captured, immutable binding without reading
-     * the variable again.
+     * the variable again; a composite reads its live members and reuses its frozen ones.
      * </p>
      *
      * @return the {@code VarBinding} to apply around contextual execution
@@ -131,7 +151,8 @@ public abstract class ContextRelay<X> {
      * variable at each capture point instead of being taken from a frozen value.
      * <p>
      * For an already dynamic relay this method returns {@code this}; for a snapshot relay
-     * it returns a live relay over the same variable, discarding the captured value.
+     * it returns a live relay over the same variable, discarding the captured value; for a
+     * composite it discards all frozen values.
      * </p>
      *
      * @return a dynamic relay over the same context variable
@@ -145,7 +166,8 @@ public abstract class ContextRelay<X> {
      * contextual execution reuses it.
      * <p>
      * Calling this method on an already frozen relay takes a <em>fresh</em> snapshot of the
-     * variable's current value (it does not return {@code this}).
+     * variable's current value (it does not return {@code this}). On a composite it freezes
+     * the live members too.
      * </p>
      *
      * @return a snapshot relay holding the value captured now
@@ -161,7 +183,7 @@ public abstract class ContextRelay<X> {
      */
     static class WithDynamicValue<X> extends ContextRelay<X> {
         /** The relayed context variable (possibly a merged group of variables). */
-        private final ContextVar<X> contextVar;
+        final ContextVar<X> contextVar;
 
         /**
          * Creates a relay for the given context variable; a {@code null} variable
@@ -171,6 +193,12 @@ public abstract class ContextRelay<X> {
          */
         WithDynamicValue(ContextVar<X> contextVar) {
             this.contextVar = contextVar == null ? ContextVar.empty() : contextVar;
+        }
+
+        /** Returns {@code true} when the relayed variable is the no-op empty variable. */
+        @Override
+        boolean isEmptyRelay() {
+            return contextVar == ContextVar.empty();
         }
 
         /** Returns a strict-mode dynamic relay; {@code this} if the variable is already strict. */
@@ -225,7 +253,7 @@ public abstract class ContextRelay<X> {
      */
     static class WithCapturedValue<X> extends ContextRelay<X> {
         /** The frozen variable/value pair applied to every contextual execution. */
-        private final VarBinding<X> varBinding;
+        final VarBinding<X> varBinding;
 
         /**
          * Creates a relay that reuses the given binding for every contextual execution.
@@ -234,6 +262,12 @@ public abstract class ContextRelay<X> {
          */
         WithCapturedValue(VarBinding<X> varBinding) {
             this.varBinding = varBinding;
+        }
+
+        /** Returns {@code true} when the bound variable is the no-op empty variable. */
+        @Override
+        boolean isEmptyRelay() {
+            return varBinding.variable == ContextVar.empty();
         }
 
         /** Returns a strict-mode snapshot relay keeping the captured value; {@code this} if already strict. */
@@ -275,6 +309,56 @@ public abstract class ContextRelay<X> {
         public ContextRelay<X> snapshot() {
             return varBinding.withCurrentValue().toRelay();
         }
+    }
+
+    /**
+     * Combines this relay with another one so that both contexts are propagated together.
+     * <p>
+     * The merge is <b>structural</b>, not a nesting of decorators: the members of both
+     * relays are flattened into a single relay and grouped via the usual
+     * {@link ContextVar#groupFactory()} machinery, so each contextual execution applies
+     * the combined context in one batch.
+     * </p>
+     * <p>
+     * Duplicate variables (detected by identity) are merged away: the <b>rightmost
+     * occurrence wins</b> — its value source (live or frozen) and propagation mode are
+     * kept, and the variable is applied only once. The no-op {@link ContextVar#empty()}
+     * acts as the identity element.
+     * </p>
+     * <p>
+     * The flavor of the result is normalized: all members dynamic yields a single
+     * <b>dynamic</b> relay over one merged variable; all members frozen yields a single
+     * <b>snapshot</b> relay over one merged binding; a mixed set yields a flat composite
+     * that reads live members and reuses frozen ones on every capture.
+     * </p>
+     *
+     * @param other the relay to combine with; {@code null} is treated as the identity
+     * @return a relay propagating the combined context
+     * @see #merge(ContextRelay...)
+     */
+    public ContextRelay<?> and(ContextRelay<?> other) {
+        if (other == null || other == this || other.isEmptyRelay()) {
+            return this;
+        }
+        if (isEmptyRelay()) {
+            return other;
+        }
+        return merge(this, other);
+    }
+
+    /**
+     * Combines any number of relays into one, with the same rules as {@link #and(ContextRelay)}:
+     * structural flattening, right-biased deduplication by variable identity, and flavor
+     * normalization. Composites are flattened rather than nested, so merging already-merged
+     * relays never builds decorator trees.
+     *
+     * @param relays the relays to combine; {@code null} elements are skipped
+     * @return a relay propagating the combined context; a no-op relay for no arguments
+     * @throws NullPointerException if {@code relays} is {@code null}
+     * @see #and(ContextRelay)
+     */
+    public static ContextRelay<?> merge(ContextRelay<?>... relays) {
+        return CompositeContextRelay.mergeRelays(relays);
     }
 
     /**
