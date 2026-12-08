@@ -63,11 +63,11 @@ final class ContextVarHelper {
      * @param <T>       the type of the values
      */
     static <T> void applyValues(List<? extends ModifiableContextVar<? extends T>> variables, List<? extends T> data) {
-        Iterator<? extends ContextVar<?>> vars = variables.iterator();
+        Iterator<? extends ModifiableContextVar<? extends T>> vars = variables.iterator();
         Iterator<? extends T> values = data.iterator();
         while (vars.hasNext() && values.hasNext()) {
             @SuppressWarnings("unchecked")
-            ModifiableContextVar<? super T> contextVar = (ModifiableContextVar<Object>)vars.next();
+            ModifiableContextVar<? super T> contextVar = (ModifiableContextVar<? super T>) vars.next();
             T contextVal = values.next();
             if (null == contextVal) {
                 contextVar.remove();
@@ -141,10 +141,10 @@ final class ContextVarHelper {
             case 0: return ContextVar.empty();
             case 1: return contextVars.iterator().next();
             default:
-                Map<Function<List<? extends ContextVar<?>>, ? extends ContextVar<List<?>>>, List<ContextVar<?>>>
+                Map<Object, List<ContextVar<?>>>
                 gfm = new HashMap<>();
             for (ContextVar<?> contextVar : contextVars) {
-                Function<List<? extends ContextVar<?>>, ? extends ContextVar<List<?>>> key = contextVar.groupFactory();
+                Object key = contextVar.groupFactory();
                 List<ContextVar<?>> list = gfm.get(key);
                 if (list == null) {
                     list = new ArrayList<>();
@@ -161,11 +161,11 @@ final class ContextVarHelper {
                .stream()
                .map(e -> {
                    List<ContextVar<?>> list = e.getValue();
-                   if (list.size() == 1) {
-                       return list.get(0);
+                   ContextVar<?> firstVar = list.get(0);
+                   switch (list.size()) {
+                       case 1: return firstVar;
+                       default: return firstVar.groupFactory().apply(list);
                    }
-                   ContextVar<List<?>> group = (ContextVar<List<?>>) e.getKey().apply(list);
-                   return group;
                })
                .collect(Collectors.toList());
             
@@ -177,17 +177,6 @@ final class ContextVarHelper {
                 return new ContextVarGroup.Strict<>(groupped, true);
             }
         }
-    }
-    
-    /**
-     * Casts a wildcard context variable to {@code ContextVar<Object>}.
-     *
-     * @param ctxVar the variable to cast
-     * @return the casted variable
-     */
-    @SuppressWarnings("unchecked")
-    static ContextVar<Object> cast(ContextVar<?> ctxVar) {
-        return (ContextVar<Object>)ctxVar;
     }
     
     /**

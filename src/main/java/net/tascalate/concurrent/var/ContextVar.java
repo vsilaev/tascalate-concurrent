@@ -27,17 +27,23 @@ import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
- * The core interface representing a contextual variable that holds a value specific 
+ * The core interface representing a contextual variable that holds a value specific
  * to the current execution scope (e.g., thread, virtual thread, or request).
  * <p>
  * Context variables can be read via {@link #get()} and bound to specific values for
- * synchronous execution using the {@link #bind(Object)} operator, which returns a 
+ * synchronous execution using the {@link #bind(Object)} operator, which returns a
  * {@link Binding} that can be chained for multiple variables.
+ * </p>
+ * <p>
+ * For asynchronous execution, values are propagated across thread boundaries with a
+ * {@link ContextRelay}, obtained either from {@link #relay()} / {@link #relay(ContextVar...)}
+ * (a <b>dynamic</b> relay that reads the variables at each capture point) or from
+ * {@link Binding#relay()} (a <b>snapshot</b> relay frozen to the explicitly bound values).
  * </p>
  *
  * <h2>Strict vs Optimized Propagation</h2>
  * <ul>
- *     <li><b>Strict ({@link #strict()}):</b> Preserves any existing ambient value on the 
+ *     <li><b>Strict ({@link #strict()}):</b> Preserves any existing ambient value on the
  *         current thread before applying the new value, and restores it after execution.</li>
  *     <li><b>Optimized ({@link #optimized()}):</b> Overwrites the current value and clears it
  *         after execution. This is faster but destructive to pre-existing values.</li>
@@ -49,10 +55,13 @@ import java.util.stream.Collectors;
 public interface ContextVar<T> {
 
     /**
-     * Represents a chain of context variable bindings for synchronous execution.
+     * Represents a chain of context variable bindings.
      * <p>
      * Created via {@link ContextVar#bind(Object)} or {@link ContextVar#bind(ContextVar, Object)}.
      * Bindings can be chained to assign values to multiple variables simultaneously.
+     * The chain is terminated either by {@link #run(Runnable)} / {@link #supply(Supplier)} /
+     * {@link #call(Callable)} for synchronous execution, or by {@link #relay()} to capture
+     * the bound values into a snapshot {@link ContextRelay} for asynchronous execution.
      * </p>
      *
      * @param <T> the type of the value bound in this specific link of the chain
@@ -62,6 +71,14 @@ public interface ContextVar<T> {
         private final ContextVar<T> variable;
         private final T value;
 
+        /**
+         * Creates a link binding the given variable to the given value, chained after
+         * the previous link (or first in the chain when {@code previous} is {@code null}).
+         *
+         * @param previous the preceding link, or {@code null} for the first link
+         * @param variable the variable to bind
+         * @param value    the value to assign
+         */
         Binding(Binding<?> previous, ContextVar<T> variable, T value) {
             this.previous = previous;
             this.variable = variable;
@@ -86,7 +103,7 @@ public interface ContextVar<T> {
          * @param code the code to execute
          */
         public void run(Runnable code) {
-            createContextualization(this).runWith(code);
+            toVarBinding(this).runWith(code);
         }
 
         /**
@@ -97,7 +114,7 @@ public interface ContextVar<T> {
          * @return the result of the supplier
          */
         public <V> V supply(Supplier<V> code) {
-            return createContextualization(this).supplyWith(code);
+            return toVarBinding(this).supplyWith(code);
         }
 
         /**
@@ -109,70 +126,114 @@ public interface ContextVar<T> {
          * @throws Exception if the callable throws an exception
          */
         public <V> V call(Callable<V> code) throws Exception {
-            return createContextualization(this).callWith(code);            
+            return toVarBinding(this).callWith(code);
         }
 
-        @SuppressWarnings("unchecked")
-        private List<VarAssignment<Object>> varBinding() {
-            List<VarAssignment<Object>> result = new ArrayList<>(4);
-            result.add(new VarAssignment<>((ContextVar<Object>)this.variable, this.value));
+        /**
+         * Captures the values bound in this chain into a <b>snapshot</b> {@link ContextRelay}
+         * for asynchronous execution.
+         * <p>
+         * Unlike {@link ContextVar#relay()} — which reads the variables' values dynamically
+         * at each capture point — the returned relay is frozen to the values explicitly
+         * supplied to {@code bind(...)}: every task, callback or action contextualized by it
+         * runs with those values, regardless of the ambient context at submission or
+         * registration time. Variables of the same kind are merged into group variables
+         * exactly as for {@link #run(Runnable)} (see {@link ContextVar#groupFactory()}).
+         * </p>
+         * <p>
+         * The returned relay can be switched back to live resolution via
+         * {@link ContextRelay#dynamic()}. Note that {@link ContextRelay#snapshot()} on it
+         * re-reads the variables' <em>current</em> values — it does not restore the bound ones.
+         * </p>
+         *
+         * @return a snapshot relay carrying the bound values; the value type is a wildcard
+         *         because the chain may merge variables of different types
+         * @see ContextVar#relay()
+         * @see ContextRelay#dynamic()
+         */
+        public ContextRelay<?> relay() {
+            return toVarBinding(this).toRelay();
+        }
+
+        /**
+         * Returns this link as a single-element, mutable list of bindings — the
+         * accumulator used while grouping the chain.
+         */
+        private List<VarBinding<?>> varBinding() {
+            List<VarBinding<?>> result = new ArrayList<>(4);
+            result.add(VarBinding.create(variable, value));
             return result;
         }
 
-        Contextualization<T> createContextualization() {
-            return Contextualization.create(variable, value);
+        /**
+         * Converts this single link into a {@link VarBinding} without grouping.
+         */
+        VarBinding<?> toVarBinding() {
+            return VarBinding.create(variable, value);
         }
 
-        static Contextualization<?> createContextualization(Binding<?> top) {
+        /**
+         * Flattens the entire binding chain into a single {@link VarBinding}, merging
+         * variables that share the same {@link ContextVar#groupFactory() group factory}
+         * into one group variable (e.g., {@code ThreadLocalVarGroup},
+         * {@code ScopedValueVarGroup}). Heterogeneous groups are combined under a strict
+         * {@link ContextVarGroup}.
+         *
+         * @param top the last link of the chain
+         * @return a single binding applying all bound values; a no-op binding when the
+         *         chain contributes no variables
+         */
+        static VarBinding<?> toVarBinding(Binding<?> top) {
             if (null == top.previous) {
-                return top.createContextualization(); 
+                return top.toVarBinding();
             }
-            Map<Function<List<? extends ContextVar<?>>, ? extends ContextVar<List<?>>>, List<VarAssignment<Object>>>
-                gfm = new HashMap<>();
+
+            Map<Object, List<VarBinding<?>>> gfm = new HashMap<>();
             for (Binding<?> binding = top; binding != null; binding = binding.previous) {
-                Function<List<? extends ContextVar<?>>, ? extends ContextVar<List<?>>> key = binding.variable.groupFactory();
-                List<VarAssignment<Object>> list = gfm.get(key);
+                Object key = binding.variable.groupFactory();
+                List<VarBinding<?>> list = gfm.get(key);
                 if (list == null) {
                     gfm.put(key, binding.varBinding());
                 } else {
                     list.addAll(binding.varBinding());
                 }
             }
-            // This groups separate ThreadLocalVar-s and (most importantly) ScopedLocalVar-s
-            // into the single ThreadLocalVarGroup and ScopedLocalVarGroup
-            List<VarAssignment<? extends Object>> groupped =
+            // This groups separate ThreadLocalVar-s and (most importantly) ScopedValueVar-s
+            // into the single ThreadLocalVarGroup and ScopedValueVarGroup
+            List<VarBinding<?>> groupped =
             gfm.entrySet()
                .stream()
                .map(e -> {
-                   List<VarAssignment<Object>> list = e.getValue();
+                   List<VarBinding<?>> list = e.getValue();
                    if (list.size() == 1) {
                        return list.get(0);
                    }
-                   List<ContextVar<Object>> variables = new ArrayList<>(list.size());
-                   List<Object> values = new ArrayList<>(list.size());
-                   for (VarAssignment<Object> i : list) {
+                   List<ContextVar<?>> variables = new ArrayList<>(list.size());
+                   List<? super Object> values = new ArrayList<>(list.size());
+                   for (VarBinding<?> i : list) {
                        variables.add(i.variable);
                        values.add(i.value);
-                   } // check one only
-                   ContextVar<List<?>> group = (ContextVar<List<?>>) e.getKey().apply(variables);
-                   return new VarAssignment<List<?>>(group, values);
+                   }
+                   // All members share the same groupFactory() — take it from the first
+                   ContextVar<?> anyContextVar = list.get(0).variable;
+                   ContextVar<List<?>> group = anyContextVar.groupFactory().apply(variables);
+                   return VarBinding.create(group, values);
                })
                .collect(Collectors.toList());
-            
+
             if (groupped.isEmpty()) {
-                return Contextualization.create(ContextVar.empty(), null);
+                return VarBinding.create(ContextVar.empty(), null);
             } else if (groupped.size() == 1) {
-                @SuppressWarnings("unchecked")
-                VarAssignment<Object> binding = (VarAssignment<Object>)groupped.get(0);
-                return Contextualization.create(binding.variable, binding.value);
+                VarBinding<?> binding = groupped.get(0);
+                return binding;
             } else {
-                List<ContextVar<? extends Object>> topGroups = new ArrayList<>();
-                List<Object> topValues = new ArrayList<>();
-                for (VarAssignment<? extends Object> i : groupped) {
+                List<ContextVar<?>> topGroups = new ArrayList<>();
+                List<? super Object> topValues = new ArrayList<>();
+                for (VarBinding<?> i : groupped) {
                     topGroups.add(i.variable);
                     topValues.add(i.value);
                 }
-                return Contextualization.create(new ContextVarGroup.Strict<>(topGroups, true), topValues);
+                return VarBinding.create(new ContextVarGroup.Strict<>(topGroups, true), topValues);
             }
         }
     }
@@ -243,19 +304,27 @@ public interface ContextVar<T> {
     }
 
     /**
-     * Creates a {@link ContextRelay} to propagate this variable's value across thread boundaries
-     * for asynchronous executions.
+     * Creates a {@link ContextRelay} to propagate this variable's value across thread
+     * boundaries for asynchronous executions.
+     * <p>
+     * The returned relay is <b>dynamic</b>: it reads this variable's value at each capture
+     * point (task submission for executors, callback registration for promises). Call
+     * {@link ContextRelay#snapshot()} to freeze the current value, or use
+     * {@link Binding#relay()} to relay explicitly bound values instead.
+     * </p>
      *
-     * @return a new {@link ContextRelay} for this variable
+     * @return a new dynamic {@link ContextRelay} for this variable
+     * @see ContextRelay#snapshot()
+     * @see Binding#relay()
      */
     default ContextRelay<T> relay() {
-        return new ContextRelay<T>(this);
+        return new ContextRelay.WithDynamicValue<>(this);
     }
 
     /**
      * Convert this var to the variant with pessimistic propagation option (Strict).
-     * Useful for rare cases when thread might have its own default values 
-     * of the context variables and they must be restored. 
+     * Useful for rare cases when thread might have its own default values
+     * of the context variables and they must be restored.
      * <p>The logic is the following:</p>
      * <ol>
      * <li>Save context variables from the current thread</li>
@@ -328,7 +397,7 @@ public interface ContextVar<T> {
     public static <T> ContextVar<T> newInstance(String name) {
         return ThreadVar.newInstance(name);
     }
-    
+
     /**
      * Starts a binding chain for the specified variable and value.
      *
@@ -359,43 +428,63 @@ public interface ContextVar<T> {
     }
 
     /**
-     * Creates a {@link ContextRelay} that propagates the specified context variables 
+     * Creates a {@link ContextRelay} that propagates the specified context variables
      * across thread boundaries.
+     * <p>
+     * Variables of the same kind are merged into a single group variable (see
+     * <a href="package-summary.html#grouping">Grouping</a>). The returned relay is
+     * <b>dynamic</b> — values are read at each capture point; use
+     * {@link ContextRelay#snapshot()} to freeze them, or {@link Binding#relay()} to
+     * relay explicitly bound values. An empty argument list yields a no-op relay.
+     * </p>
      *
      * @param contextVars the variables to relay
-     * @return a {@link ContextRelay} encompassing all provided variables
+     * @return a dynamic {@link ContextRelay} encompassing all provided variables
+     * @throws NullPointerException if {@code contextVars} is {@code null}
+     * @see ContextRelay#snapshot()
+     * @see Binding#relay()
      */
     @SafeVarargs
-    public static ContextRelay<Object> relay(ContextVar<?>... contextVars) {
+    public static ContextRelay<?> relay(ContextVar<?>... contextVars) {
         Objects.requireNonNull(contextVars, "contextVars");
         switch (contextVars.length) {
             case 0: return empty().relay();
             case 1: {
                 @SuppressWarnings("unchecked")
-                ContextVar<Object> solo = (ContextVar<Object>)contextVars[0]; 
+                ContextVar<Object> solo = (ContextVar<Object>)contextVars[0];
                 return solo.relay();
             }
-            default: return ContextVarHelper.cast(ContextVarHelper.merge(contextVars)).relay(); 
+            default: return ContextVarHelper.merge(contextVars).relay();
         }
     }
 
     /**
-     * Creates a {@link ContextRelay} that propagates the specified set of context variables 
+     * Creates a {@link ContextRelay} that propagates the specified set of context variables
      * across thread boundaries.
+     * <p>
+     * Variables of the same kind are merged into a single group variable (see
+     * <a href="package-summary.html#grouping">Grouping</a>). The returned relay is
+     * <b>dynamic</b> — values are read at each capture point; use
+     * {@link ContextRelay#snapshot()} to freeze them, or {@link Binding#relay()} to
+     * relay explicitly bound values. An empty set yields a no-op relay.
+     * </p>
      *
      * @param contextVars the set of variables to relay
-     * @return a {@link ContextRelay} encompassing all provided variables
+     * @return a dynamic {@link ContextRelay} encompassing all provided variables
+     * @throws NullPointerException if {@code contextVars} is {@code null}
+     * @see ContextRelay#snapshot()
+     * @see Binding#relay()
      */
-    public static ContextRelay<Object> relay(Set<ContextVar<?>> contextVars) {
+    public static ContextRelay<?> relay(Set<ContextVar<?>> contextVars) {
         Objects.requireNonNull(contextVars, "contextVars");
         switch (contextVars.size()) {
             case 0: return empty().relay();
             case 1: {
                 @SuppressWarnings("unchecked")
-                ContextVar<Object> solo = (ContextVar<Object>)contextVars.iterator().next(); 
+                ContextVar<Object> solo = (ContextVar<Object>)contextVars.iterator().next();
                 return solo.relay();
             }
-            default: return ContextVarHelper.cast(ContextVarHelper.merge(contextVars)).relay(); 
+            default: return ContextVarHelper.merge(contextVars).relay();
         }
     }
 }
